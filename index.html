@@ -1,0 +1,2372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>FLOAT</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+* { margin:0; padding:0; box-sizing:border-box; }
+body {
+  display:flex; align-items:center; justify-content:center;
+  height:100vh; overflow:hidden;
+  touch-action:none; user-select:none; background:#080808;
+}
+canvas { display:block; image-rendering:pixelated; cursor:pointer; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+const c = document.getElementById('c');
+const ctx = c.getContext('2d');
+const W=360, H=560;
+const sc=Math.min(window.innerWidth/W, window.innerHeight/H, 1.5);
+c.width=W; c.height=H;
+c.style.width=(W*sc)+'px'; c.style.height=(H*sc)+'px';
+
+const STREET_Y = 302;
+const GROUP_GAP = 24;
+const HUD_H = 56;
+const PANEL_Y = 416;
+const ICONS = {coffee:'\u2615',clothing:'\uD83D\uDC57',icecream:'\uD83C\uDF66',flowers:'\uD83C\uDF38',bakery:'\uD83E\uDD50',juice:'\uD83E\uDD64'};
+const VENDOR_THRESHOLDS = [25,60,110]; // totalServed needed to unlock cart 2, 3, 4
+
+// ── Game modes: identical mechanics, different dials ──────────────
+const MODES = {
+  cozy: {
+    label:'COZY TYCOON',
+    blurb:'Relaxed. Potter and grow.\nSoft rent. Never lose.',
+    accent:'#7fd0a0',
+    dayLen:5400,          // ~90s day (slower clock)
+    waitMax:400,          // generous patience
+    speedStep:0.06,       // gentle escalation...
+    speedCapTier:8,       // ...that caps early
+    speedTailStep:0.0,
+    laneCap:3,
+    rentMult:0.48,        // cheaper rent
+    rentGrowth:0.06,      // slow rent creep
+    softFail:true,        // shortfall forgiven
+    rivalStartDay:3,      // rival shows up later
+    rivalCooldownMin:2400, rivalCooldownVar:1200, // 40–60s between visits
+    rivalStayMin:360, rivalStayVar:180,           // 6–9s parked
+    poachChance:0.35,
+    unlockThresholds:[30,75], // only 3 carts, so 2 unlocks
+  },
+  arcade: {
+    label:"GO-GET-'EM ARCADE",
+    blurb:'Fast. Tense. Score-chasing.\nHard rent. Go bankrupt.',
+    accent:'#ff6a6a',
+    dayLen:3600,          // ~60s day
+    waitMax:230,          // tight patience
+    speedStep:0.12,       // aggressive ramp...
+    speedCapTier:10,
+    speedTailStep:0.04,   // ...that keeps climbing
+    laneCap:4,
+    rentMult:0.8,
+    rentGrowth:0.08,      // still climbs, but leaves more room to get ahead
+    softFail:false,       // hard bankruptcy
+    rivalStartDay:2,
+    rivalCooldownMin:1200, rivalCooldownVar:600, // 20–30s
+    rivalStayMin:600, rivalStayVar:360,          // 10–16s
+    poachChance:0.5,
+    unlockThresholds:[25,60,110],
+  }
+};
+let modeKey='arcade';
+function MODE(){ return MODES[modeKey]; }
+
+// ── Business configs ──────────────────────────────────
+const BIZES = {
+  coffee: {
+    name:'BEAN RUSH', tagline:'Warm & cosy',
+    bgTop:'#150a04', bgBot:'#0a0602', skyC:'#1e1208', groundC:'#1a1008',
+    shopWall:'#3a2010', shopWallL:'#f4ead8', shopDark:'#220e04',
+    awningA:'#8B3010', awningB:'#d06020',
+    accentC:'#c8641e', accentL:'#ff9050',
+    signBg:'#f0e4d0', signTxt:'#3a1808',
+    product:'FLAT WHITE', price:6.5, baseRent:30,
+    custDelay:1600, custSpd:1.2,
+    qCostInc:75, sCostInc:50,
+    custColors:['#e8c090','#c8904c','#a06030'],
+    shirtColors:['#5a3a20','#8B4513','#4a2808'],
+  },
+  clothing: {
+    name:'THREADS', tagline:'Cool & stylish',
+    bgTop:'#080818', bgBot:'#040412', skyC:'#0c1028', groundC:'#080c20',
+    shopWall:'#141830', shopWallL:'#1e2440', shopDark:'#0a0e20',
+    awningA:'#1a2070', awningB:'#3a5acc',
+    accentC:'#4a6aff', accentL:'#88aaff',
+    signBg:'#e8eeff', signTxt:'#0a1040',
+    product:'OUTFIT', price:45, baseRent:200,
+    custDelay:8000, custSpd:0.7,
+    qCostInc:135, sCostInc:105,
+    custColors:['#f4c890','#d4946a','#e0b08a'],
+    shirtColors:['#1a2060','#2a40aa','#0e1850'],
+  },
+  icecream: {
+    name:'SCOOP!', tagline:'Fun & fast',
+    bgTop:'#180818', bgBot:'#0e0410', skyC:'#200a20', groundC:'#180818',
+    shopWall:'#381828', shopWallL:'#ff99cc', shopDark:'#200c18',
+    awningA:'#aa1870', awningB:'#ff66aa',
+    accentC:'#ff66aa', accentL:'#ffaacc',
+    signBg:'#ffe8f4', signTxt:'#4a0828',
+    product:'SCOOP', price:8, baseRent:45,
+    custDelay:2100, custSpd:1.1,
+    qCostInc:80, sCostInc:55,
+    custColors:['#f0c898','#d89060','#e8b080'],
+    shirtColors:['#cc2266','#ff44aa','#880044'],
+  },
+  flowers: {
+    name:'IN BLOOM', tagline:'Slow & pretty',
+    bgTop:'#060e06', bgBot:'#04080a', skyC:'#0a1608', groundC:'#081008',
+    shopWall:'#122012', shopWallL:'#1c3018', shopDark:'#081208',
+    awningA:'#1e4a10', awningB:'#44aa22',
+    accentC:'#66cc44', accentL:'#99ee66',
+    signBg:'#e8f8e0', signTxt:'#0a2808',
+    product:'BOUQUET', price:25, baseRent:120,
+    custDelay:5200, custSpd:0.82,
+    qCostInc:110, sCostInc:80,
+    custColors:['#e8c090','#d4a070','#c89060'],
+    shirtColors:['#2a5a18','#44aa22','#1a3c10'],
+  },
+  bakery: {
+    name:'HOT CRUMB', tagline:'Fresh & golden',
+    bgTop:'#140d04', bgBot:'#0a0602', skyC:'#1c1206', groundC:'#160f06',
+    shopWall:'#3a260e', shopWallL:'#e8c890', shopDark:'#241505',
+    awningA:'#7a4410', awningB:'#c88820',
+    accentC:'#d69028', accentL:'#ffc060',
+    signBg:'#f4e4c0', signTxt:'#3a2006',
+    product:'PASTRY', price:12, baseRent:70,
+    custDelay:3200, custSpd:0.95,
+    qCostInc:85, sCostInc:60,
+    custColors:['#f0d0a0','#d8a868','#c89050'],
+    shirtColors:['#7a4a1a','#a86820','#5a3410'],
+  },
+  juice: {
+    name:'FRESH SQUEEZE', tagline:'Zesty & bright',
+    bgTop:'#0a1204', bgBot:'#060a02', skyC:'#101c06', groundC:'#0c1404',
+    shopWall:'#264010', shopWallL:'#c8f090', shopDark:'#142806',
+    awningA:'#3a7a10', awningB:'#88cc22',
+    accentC:'#aacc22', accentL:'#ddff66',
+    signBg:'#f0ffd0', signTxt:'#183006',
+    product:'JUICE', price:9, baseRent:55,
+    custDelay:2600, custSpd:1.05,
+    qCostInc:80, sCostInc:55,
+    custColors:['#f0d8a0','#e0b878','#d0a860'],
+    shirtColors:['#4a7a14','#88bb22','#356010'],
+  }
+};
+
+// Carts available from the very start; others unlock via Reputation milestones.
+const BASE_CARTS = ['coffee','clothing','icecream','flowers'];
+
+// ── Factories for per-run state ────────────────────────
+function freshUpgrades(){
+  const u={};
+  Object.keys(BIZES).forEach(k=>{ u[k]={quality:0,speed:0}; });
+  return u;
+}
+function randRivalCooldown(){ const m=MODE(); return m.rivalCooldownMin+Math.floor(Math.random()*m.rivalCooldownVar); }
+function freshRival(){
+  return {active:false, laneKey:null, x:W+50, state:'idle', cooldown:randRivalCooldown(), stayTimer:0, shakeTimer:0};
+}
+
+// ── State ─────────────────────────────────────────────
+let bizKey=null, biz=null;
+let vendorKeys=[];      // active business keys, e.g. ['coffee','flowers']
+let vendorData={};      // key -> { customers:[], spawnTimer:0, rushNext:false }
+let lanes=[];           // computed each frame: layout for active vendors
+let speedTier=0;        // (vestigial — walk speed no longer escalates with sales)
+let vendorTier=1;       // number of active vendor carts (1–4)
+let unlockPopup=null, unlockFlash=0;
+let money=0, totalServed=0, tick=0;
+let screen='mode';    // 'mode' | 'select' | 'game' | 'endOfDay' | 'gameOver'
+let pops=[], coins=[];
+let dayCount=1, dayTimer=0;
+let dayRentTotal=0;
+let dayEarnedToday=0;   // money snapshot at the moment the day ended (before rent)
+let rentOutcome=null;   // 'paid' | 'forgiven' — how today's rent was resolved
+let goldenActive=false, goldenFiredToday=false, goldenTimer=0, goldenStart=0;
+let vendorJoinTimer={}; // key -> dayTimer at which the cart joined the CURRENT day (0 = present all day)
+let shopOpen=false;        // in-play upgrade shop overlay (time keeps running)
+let seenShopHint=false;    // one-time nudge that the SHOP button exists
+let seenPerfectHint=false; // one-time explainer the first time a perfect serve fires
+let hintBanner=null;       // transient banner: {text, life (seconds), color}
+let seenRivalWarning=false;// one-time day-2 "rival parked down the street" flavour
+let seenMegaCorp=false;    // one-time day-5 Mega-Corp takeover flavour
+let upgrades=freshUpgrades();
+let rival=freshRival();
+let bestDay=0, bestMoney=0, peakMoney=0;
+try{ bestDay=+localStorage.getItem('float_best_day')||0; }catch(e){}
+try{ bestMoney=+localStorage.getItem('float_best_money')||0; }catch(e){}
+
+// ── Persistent Reputation (lifetime customers served, survives all runs) ──
+let reputation=0;
+try{ reputation=+localStorage.getItem('float_reputation')||0; }catch(e){}
+
+// The milestone ladder. `kind`: 'cart' adds to the draw pool; 'perk'/'event' are
+// cozy-only power; 'cosmetic' applies everywhere. `flag` names the unlockable.
+const MILESTONES=[
+  {rep:50,  kind:'cart',     flag:'bakery',   label:'BAKERY',        desc:'New cart: Hot Crumb (Pastry)'},
+  {rep:150, kind:'perk',     flag:'regulars', label:'REGULARS',      desc:'Cozy: served customers sometimes return faster'},
+  {rep:300, kind:'cart',     flag:'juice',    label:'JUICE BAR',     desc:'New cart: Fresh Squeeze (Juice)'},
+  {rep:500, kind:'event',    flag:'golden',   label:'GOLDEN HOUR',   desc:'Cozy: a daily rush when customers pour in'},
+  {rep:800, kind:'cosmetic', flag:'prestige', label:'PRESTIGE SKINS',desc:'Your carts gain a prestige glow'},
+];
+function repUnlocked(flag){
+  const m=MILESTONES.find(x=>x.flag===flag);
+  return m ? reputation>=m.rep : false;
+}
+function nextMilestone(){ return MILESTONES.find(m=>reputation<m.rep) || null; }
+// Which cart types can appear in a run's draw pool, given current Reputation.
+function availableCarts(){
+  const pool=BASE_CARTS.slice();
+  if(repUnlocked('bakery')) pool.push('bakery');
+  if(repUnlocked('juice'))  pool.push('juice');
+  return pool;
+}
+// Add reputation and fire a one-time banner if a milestone is crossed mid-run.
+function addReputation(n){
+  const before=reputation;
+  reputation+=n;
+  try{ localStorage.setItem('float_reputation',reputation); }catch(e){}
+  MILESTONES.forEach(m=>{
+    if(before<m.rep && reputation>=m.rep){
+      hintBanner={text:m.label+' UNLOCKED! '+m.desc,life:4.0,color:'#ffd24a'};
+    }
+  });
+}
+
+let clouds=Array.from({length:5},(_,i)=>({
+  x:i*80+Math.random()*40, y:36+Math.random()*44,
+  w:44+Math.random()*46, speed:0.18+Math.random()*0.1
+}));
+let bgPts=Array.from({length:22},()=>({
+  x:Math.random()*W, y:Math.random()*H*.55, s:1+Math.random()*1.5, b:Math.random()
+}));
+
+// ── Helpers ───────────────────────────────────────────
+function rr(x,y,w,h,r,fill){
+  r=Math.min(r,w/2,h/2);
+  ctx.beginPath();
+  ctx.moveTo(x+r,y); ctx.lineTo(x+w-r,y); ctx.quadraticCurveTo(x+w,y,x+w,y+r);
+  ctx.lineTo(x+w,y+h-r); ctx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  ctx.lineTo(x+r,y+h); ctx.quadraticCurveTo(x,y+h,x,y+h-r);
+  ctx.lineTo(x,y+r); ctx.quadraticCurveTo(x,y,x+r,y);
+  ctx.closePath();
+  if(fill){ ctx.fillStyle=fill; ctx.fill(); }
+}
+function inRect(x,y,r){ return x>=r.x&&x<=r.x+r.w&&y>=r.y&&y<=r.y+r.h; }
+
+// ── Economy helpers (upgrades affect these permanently) ──
+function effPrice(key){
+  const b=BIZES[key], lvl=upgrades[key].quality;
+  return b.price*(1+0.2*lvl);
+}
+function effCustDelay(key){
+  const b=BIZES[key], lvl=upgrades[key].speed;
+  return b.custDelay*(1-0.15*lvl);
+}
+// Per-cart, per-level upgrade cost. Buying level N costs increment*N, so each
+// successive purchase on the same cart costs more — cheap carts start cheap.
+function upgradeCost(key, kind){
+  const b=BIZES[key];
+  const lvl=upgrades[key][kind];              // current level (0,1,2)
+  const inc = kind==='quality' ? b.qCostInc : b.sCostInc;
+  return inc*(lvl+1);                          // cost of the NEXT level
+}
+function unlockThresholds(){ return MODE().unlockThresholds; }
+
+// Serve point for a cart. The SPEED upgrade moves the cart (and its serve point)
+// rightward to meet customers, shortening their walk. Spawn stays at the right edge.
+function serveXBase(){ return (vendorKeys.length===1) ? 132 : 122; }
+function serveXFor(key){
+  const lvl = upgrades[key] ? upgrades[key].speed : 0;
+  return serveXBase() + lvl*(W*0.11);   // up to ~+33% of width closer at L3
+}
+function nextVendorThreshold(){
+  const t=unlockThresholds();
+  if(vendorTier-1>=t.length) return null;
+  return t[vendorTier-1];
+}
+
+// Lighten (+) or darken (-) a #rrggbb colour by amt (0-255). Used for sprite shading.
+function shade(hex,amt){
+  if(!hex||hex[0]!=='#'||hex.length<7) return hex||'#000';
+  let r=parseInt(hex.slice(1,3),16),g=parseInt(hex.slice(3,5),16),b=parseInt(hex.slice(5,7),16);
+  r=Math.max(0,Math.min(255,r+amt)); g=Math.max(0,Math.min(255,g+amt)); b=Math.max(0,Math.min(255,b+amt));
+  return '#'+[r,g,b].map(v=>v.toString(16).padStart(2,'0')).join('');
+}
+
+// ── Centrapay logo mark ───────────────────────────────
+// Six interlocking rounded rectangular blocks (wider than tall), arranged in the
+// S/pinwheel layout extracted from the real logo. `col` recolours the mark.
+function drawMark(cx,cy,sz,col){
+  if(sz<4) return;
+  col = col || '#f5ece0';
+  ctx.save(); ctx.translate(Math.round(cx),Math.round(cy));
+  // Faithful geometry extracted from the real Centrapay mark (100x71 box):
+  // two wide bars, two medium blocks, two small square nubs — varying sizes.
+  const BW=100, BH=71, s=sz/BW;
+  const BLOCKS=[
+    [54,0,29,18],   // top medium block
+    [82,17,18,18],  // right nub (small square)
+    [17,18,33,18],  // upper wide bar
+    [0,35,18,18],   // left nub (small square)
+    [50,35,33,18],  // lower wide bar
+    [17,53,29,18],  // bottom medium block
+  ];
+  ctx.fillStyle=col;
+  BLOCKS.forEach(b=>{
+    const x=(b[0]-BW/2)*s, y=(b[1]-BH/2)*s;
+    const w=b[2]*s, h=b[3]*s;
+    rr(x,y,w,h,h*0.22); ctx.fill();
+  });
+  ctx.restore();
+}
+
+// ── Centrapay icon above customer ─────────────────────
+// tapped=false: orange badge, cream mark, white countdown ring (waiting)
+// tapped=true:  purple badge, teal mark, no ring (just-served flash)
+function drawCentrapayIcon(x,y,ratio,r,markS,tapped){
+  r = r||17; markS = markS||13;
+  ctx.save();
+  if(tapped){
+    ctx.shadowColor='#00e6c0'; ctx.shadowBlur=16;
+    ctx.fillStyle='#5b16c4';                    // purple background
+    ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fill();
+    ctx.shadowBlur=0;
+    drawMark(x,y,markS,'#a8fff0');              // teal mark
+  } else {
+    const pulse=.7+.3*Math.sin(tick*.2);
+    ctx.globalAlpha=pulse;
+    ctx.shadowColor='#ff6020'; ctx.shadowBlur=14;
+    ctx.fillStyle='#e85d15';                    // orange background
+    ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fill();
+    ctx.globalAlpha=1; ctx.shadowBlur=0;
+    drawMark(x,y,markS,'#f5ece0');              // cream mark
+    ctx.strokeStyle='rgba(255,255,255,0.7)';
+    ctx.lineWidth=2.5; ctx.lineCap='round';
+    ctx.beginPath();
+    ctx.arc(x,y,r,-Math.PI/2,-Math.PI/2+Math.PI*2*Math.max(0,ratio));
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// ── World background (single-vendor mode) ─────────────
+function drawWorld(b){
+  // 3-stop sky with a warm horizon band (16-bit dusk feel)
+  const sg=ctx.createLinearGradient(0,0,0,STREET_Y+40);
+  sg.addColorStop(0,b.bgTop);
+  sg.addColorStop(0.72,b.bgBot);
+  sg.addColorStop(1,b.shopDark);
+  ctx.fillStyle=sg; ctx.fillRect(0,0,W,STREET_Y+40);
+
+  // Horizon glow hugging the skyline
+  const hg=ctx.createLinearGradient(0,STREET_Y-70,0,STREET_Y);
+  hg.addColorStop(0,'rgba(0,0,0,0)');
+  hg.addColorStop(1,b.accentC+'2e');
+  ctx.fillStyle=hg; ctx.fillRect(0,STREET_Y-70,W,70);
+
+  // Drifting parallax stars (two speeds by size)
+  bgPts.forEach(p=>{
+    p.x-=(p.s>1.5?0.10:0.045);
+    if(p.x<-3) p.x=W+3;
+    const br=.15+.4*Math.abs(Math.sin(tick*.013+p.b*9));
+    ctx.fillStyle='rgba(200,215,255,'+br*.4+')';
+    ctx.fillRect(p.x,p.y,p.s,p.s);
+  });
+
+  clouds.forEach(cl=>{
+    ctx.save(); ctx.globalAlpha=.2; ctx.fillStyle='#fff';
+    ctx.beginPath(); ctx.ellipse(cl.x,cl.y,cl.w,11,0,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(cl.x-cl.w*.3,cl.y+4,cl.w*.55,9,0,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(cl.x+cl.w*.28,cl.y+4,cl.w*.45,8,0,0,Math.PI*2); ctx.fill();
+    ctx.restore();
+  });
+
+  // Far skyline layer (dimmer, taller — depth behind the near buildings)
+  ctx.fillStyle=b.shopDark+'40';
+  [[150,132,26],[178,116,30],[212,140,24],[240,110,28],[270,128,22],[296,118,26],[322,134,24]].forEach(([bx,bh2,bw2])=>{
+    ctx.fillRect(bx,STREET_Y-bh2,bw2,bh2);
+  });
+
+  const gg=ctx.createLinearGradient(0,STREET_Y,0,H);
+  gg.addColorStop(0,b.groundC); gg.addColorStop(1,'#040404');
+  ctx.fillStyle=gg; ctx.fillRect(0,STREET_Y,W,H-STREET_Y);
+  ctx.fillStyle=b.accentC+'25'; ctx.fillRect(0,STREET_Y,W,2);
+  ctx.fillStyle=b.accentC+'10'; ctx.fillRect(0,STREET_Y+2,W,28);
+
+  ctx.strokeStyle=b.accentC+'18'; ctx.lineWidth=2; ctx.setLineDash([18,14]);
+  ctx.beginPath(); ctx.moveTo(0,STREET_Y+50); ctx.lineTo(W,STREET_Y+50); ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Near skyline with lit windows + rooftop highlights
+  [[160,100,32],[196,78,26],[226,92,24],[256,72,20],[282,88,22],[308,76,24]].forEach(([bx,bh,bw])=>{
+    ctx.fillStyle=b.shopDark+'66'; ctx.fillRect(bx,STREET_Y-bh,bw,bh);
+    ctx.fillStyle=b.accentC+'44'; ctx.fillRect(bx,STREET_Y-bh,bw,2); // rooftop edge light
+    ctx.fillStyle=b.accentC+'28';
+    for(let r2=0;r2<Math.floor(bh/22)-1;r2++)
+      for(let col=0;col<2;col++)
+        ctx.fillRect(bx+4+col*12,STREET_Y-bh+8+r2*22,8,10);
+  });
+}
+
+// ── 16-bit post pass: dither banding + vignette (under the HUD) ──
+function draw16bitPost(){
+  ctx.save();
+  // subtle CRT-ish dither bands
+  ctx.globalAlpha=0.045;
+  for(let y=0;y<PANEL_Y;y+=4){
+    ctx.fillStyle=(y/4)%2?'#000':'#fff';
+    ctx.fillRect(0,y,W,1);
+  }
+  ctx.globalAlpha=1;
+  // vignette pulls the eye to the centre of the action
+  const v=ctx.createRadialGradient(W/2,PANEL_Y*0.55,W*0.42,W/2,PANEL_Y*0.55,W*0.95);
+  v.addColorStop(0,'rgba(0,0,0,0)');
+  v.addColorStop(1,'rgba(0,0,0,0.30)');
+  ctx.fillStyle=v; ctx.fillRect(0,0,W,PANEL_Y);
+  ctx.restore();
+}
+
+// ── Vehicle drawings (single-vendor mode) ──────────────
+// How far the cart has moved right from its base position, from the speed upgrade.
+function cartShift(key){
+  return serveXFor(key) - serveXBase();
+}
+
+function drawVehicle(){
+  ctx.save();
+  ctx.translate(cartShift(bizKey), 0);
+  switch(bizKey){
+    case 'coffee':   drawCoffeeVan();    break;
+    case 'clothing': drawClothingStall();break;
+    case 'icecream': drawIceCreamCart(); break;
+    case 'flowers':  drawFlowerCart();   break;
+    case 'bakery':   drawBakeryVan();    break;
+    case 'juice':    drawJuiceCart();    break;
+  }
+  drawRoofMascot(bizKey);
+  ctx.restore();
+}
+
+// A big friendly chibi mascot on the cart roof — the signature "cozy" flourish.
+function drawRoofMascot(key){
+  const b=BIZES[key];
+  const mx=W/2-6, my=STREET_Y-118;   // above the cart's awning
+  const OUT='#140a08';
+  ctx.save();
+  ctx.textAlign='center';
+  // little bob
+  const bob=Math.sin(tick*0.05)*1.5;
+  ctx.translate(0,bob);
+
+  function face(cx,cy,w2){ // simple smiley
+    ctx.fillStyle='#111';
+    ctx.fillRect(cx-w2*0.28,cy-2,2,2); ctx.fillRect(cx+w2*0.28-2,cy-2,2,2);
+    ctx.strokeStyle='#111'; ctx.lineWidth=1.2;
+    ctx.beginPath(); ctx.arc(cx,cy+1,w2*0.22,0.15*Math.PI,0.85*Math.PI); ctx.stroke();
+  }
+
+  if(key==='coffee'){
+    rr(mx-13,my-2,26,22,5); ctx.fillStyle=OUT; ctx.fill();
+    rr(mx-12,my-1,24,20,4); ctx.fillStyle='#f0e0c0'; ctx.fill();
+    ctx.fillStyle=b.accentC; ctx.fillRect(mx-14,my-4,28,4);
+    ctx.strokeStyle=OUT; ctx.lineWidth=3; ctx.beginPath(); ctx.arc(mx+15,my+9,7,-0.4*Math.PI,0.4*Math.PI); ctx.stroke();
+    face(mx,my+9,24);
+    // steam
+    ctx.strokeStyle=b.accentL+'88'; ctx.lineWidth=1.5; ctx.lineCap='round';
+    for(let i=0;i<2;i++){ const sx=mx-4+i*8; ctx.beginPath(); ctx.moveTo(sx,my-6); ctx.bezierCurveTo(sx-3,my-11,sx+3,my-15,sx,my-20); ctx.stroke(); }
+    ctx.lineCap='butt';
+  } else if(key==='icecream'){
+    // ice cream cone mascot
+    ctx.fillStyle=OUT; ctx.beginPath(); ctx.moveTo(mx,my+22); ctx.lineTo(mx-9,my+2); ctx.lineTo(mx+9,my+2); ctx.closePath(); ctx.fill();
+    ctx.fillStyle='#d8a860'; ctx.beginPath(); ctx.moveTo(mx,my+19); ctx.lineTo(mx-7,my+3); ctx.lineTo(mx+7,my+3); ctx.closePath(); ctx.fill();
+    ctx.fillStyle=OUT; ctx.beginPath(); ctx.arc(mx,my,11,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle='#ffc0d8'; ctx.beginPath(); ctx.arc(mx,my,9,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(mx-3,my-3,3,0,Math.PI*2); ctx.fill();
+    face(mx,my+2,20);
+  } else if(key==='flowers'){
+    // big daisy mascot
+    ctx.fillStyle=OUT;
+    for(let i=0;i<8;i++){ const a=i*Math.PI/4; ctx.beginPath(); ctx.ellipse(mx+Math.cos(a)*9,my+Math.sin(a)*9,5,4,a,0,Math.PI*2); ctx.fill(); }
+    ctx.fillStyle=b.accentL;
+    for(let i=0;i<8;i++){ const a=i*Math.PI/4; ctx.beginPath(); ctx.ellipse(mx+Math.cos(a)*9,my+Math.sin(a)*9,4,3,a,0,Math.PI*2); ctx.fill(); }
+    ctx.fillStyle=OUT; ctx.beginPath(); ctx.arc(mx,my,8,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle='#ffcc44'; ctx.beginPath(); ctx.arc(mx,my,6,0,Math.PI*2); ctx.fill();
+    face(mx,my+1,16);
+  } else if(key==='clothing'){
+    // hanger + shirt mascot
+    ctx.strokeStyle=OUT; ctx.lineWidth=2; ctx.beginPath(); ctx.arc(mx,my-8,3,0,Math.PI*2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(mx,my-5); ctx.lineTo(mx-12,my+2); ctx.lineTo(mx+12,my+2); ctx.closePath(); ctx.stroke();
+    rr(mx-12,my+1,24,18,4); ctx.fillStyle=OUT; ctx.fill();
+    rr(mx-11,my+2,22,16,3); ctx.fillStyle=b.accentC; ctx.fill();
+    rr(mx-11,my+2,22,6,3); ctx.fillStyle=b.accentL; ctx.fill();
+    face(mx,my+11,22);
+  } else if(key==='bakery'){
+    // pretzel mascot
+    ctx.strokeStyle=OUT; ctx.lineWidth=6; ctx.lineCap='round';
+    ctx.beginPath(); ctx.arc(mx,my+4,10,0.15*Math.PI,0.85*Math.PI*2); ctx.stroke();
+    ctx.strokeStyle='#c8842e'; ctx.lineWidth=4;
+    ctx.beginPath(); ctx.arc(mx,my+4,10,0.15*Math.PI,0.85*Math.PI*2); ctx.stroke();
+    ctx.lineCap='butt';
+    face(mx,my+2,20);
+  } else if(key==='juice'){
+    // juice glass mascot
+    rr(mx-9,my-6,18,26,4); ctx.fillStyle=OUT; ctx.fill();
+    rr(mx-8,my-5,16,24,3); ctx.fillStyle='#eaffd0'; ctx.fill();
+    rr(mx-8,my+3,16,16,3); ctx.fillStyle='#ffaa33'; ctx.fill();
+    ctx.strokeStyle='#ff5588'; ctx.lineWidth=2.5; ctx.beginPath(); ctx.moveTo(mx+4,my-12); ctx.lineTo(mx-2,my+8); ctx.stroke();
+    face(mx,my+8,16);
+  }
+  ctx.restore();
+}
+
+function drawWheel(wx,wy,r,spokes){
+  ctx.fillStyle='#1a0a04'; ctx.beginPath(); ctx.arc(wx,wy,r,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='#3a2010'; ctx.beginPath(); ctx.arc(wx,wy,r*.55,0,Math.PI*2); ctx.fill();
+  if(spokes){
+    ctx.strokeStyle='#5a3018'; ctx.lineWidth=1.5;
+    for(let a=0;a<6;a++){
+      const ang=a*Math.PI/3;
+      ctx.beginPath();
+      ctx.moveTo(wx+Math.cos(ang)*r*.55,wy+Math.sin(ang)*r*.55);
+      ctx.lineTo(wx+Math.cos(ang)*r*.9,wy+Math.sin(ang)*r*.9);
+      ctx.stroke();
+    }
+  }
+  ctx.fillStyle='#c8a040';
+  for(let a=0;a<5;a++){
+    const aa=a*Math.PI*2/5;
+    ctx.beginPath(); ctx.arc(wx+Math.cos(aa)*r*.35,wy+Math.sin(aa)*r*.35,1.5,0,Math.PI*2); ctx.fill();
+  }
+}
+
+function drawCoffeeVan(){
+  const b=biz;
+  const vx=6, vy=STREET_Y-106, vw=148, vh=88;
+  drawWheel(vx+22,STREET_Y-12,12,false);
+  drawWheel(vx+vw-18,STREET_Y-12,12,false);
+  ctx.fillStyle='#2a1a0a'; ctx.fillRect(vx+10,STREET_Y-24,vw-20,12);
+
+  const bg=ctx.createLinearGradient(vx,vy,vx,vy+vh);
+  bg.addColorStop(0,'#f6ecd8'); bg.addColorStop(1,'#e2cebc');
+  rr(vx,vy,vw,vh,10); ctx.fillStyle=bg; ctx.fill();
+  ctx.strokeStyle='#c0a880'; ctx.lineWidth=1.5;
+  rr(vx,vy,vw,vh,10); ctx.stroke();
+
+  ctx.fillStyle=b.awningA; rr(vx+4,vy-14,vw-8,18,5); ctx.fill();
+  ctx.fillStyle=b.signBg; ctx.fillRect(vx+18,vy-10,vw-36,12);
+  ctx.fillStyle=b.signTxt; ctx.font='6px "Press Start 2P"'; ctx.textAlign='center';
+  ctx.fillText(b.name,vx+vw/2,vy-1);
+
+  ctx.fillStyle=b.awningA+'99'; ctx.fillRect(vx,vy+vh*.6,vw,7);
+
+  ctx.fillStyle='#90c8e8'; ctx.fillRect(vx+8,vy+12,24,20);
+  ctx.fillStyle='#60a8d0'; ctx.fillRect(vx+10,vy+14,20,9);
+  ctx.strokeStyle='#8a7060'; ctx.lineWidth=2; ctx.strokeRect(vx+8,vy+12,24,20);
+
+  ctx.fillStyle='#78c0e8'; ctx.fillRect(vx+vw-52,vy+8,42,36);
+  ctx.strokeStyle='#8a7060'; ctx.lineWidth=2; ctx.strokeRect(vx+vw-52,vy+8,42,36);
+  ctx.fillStyle=b.awningB; ctx.fillRect(vx+vw-56,vy+44,52,6);
+  ctx.fillStyle='#2a1808'; ctx.fillRect(vx+vw-48,vy+12,16,26);
+  ctx.fillStyle=b.accentC; ctx.fillRect(vx+vw-48,vy+12,16,6);
+  ctx.fillStyle='#b0b0b0'; ctx.fillRect(vx+vw-44,vy+20,8,10);
+  ctx.fillStyle='#f0e0c0'; ctx.fillRect(vx+vw-28,vy+34,10,10);
+  ctx.fillStyle=b.accentC; ctx.fillRect(vx+vw-28,vy+34,10,3);
+
+  ctx.fillStyle=b.awningA; ctx.fillRect(vx+vw-6,vy+8,28,4);
+  for(let i=0;i<4;i++){
+    ctx.fillStyle=(i%2===0)?b.awningA:b.awningB;
+    ctx.fillRect(vx+vw-6+i*7,vy+12,7,20);
+  }
+  ctx.fillStyle='#8a7060'; ctx.fillRect(vx+vw+20,vy+32,3,28);
+
+  ctx.strokeStyle=b.accentC+'60'; ctx.lineWidth=1.5; ctx.lineCap='round';
+  for(let i=0;i<2;i++){
+    const sx=vx+vw/2-4+i*10;
+    ctx.beginPath(); ctx.moveTo(sx,vy-14);
+    ctx.bezierCurveTo(sx-3,vy-22,sx+3,vy-28,sx,vy-34); ctx.stroke();
+  }
+  ctx.lineCap='butt';
+}
+
+function drawClothingStall(){
+  const b=biz;
+  const vx=5, vy=STREET_Y-102, vw=150, vh=78;
+  drawWheel(vx+18,STREET_Y-10,11,true);
+  drawWheel(vx+vw-16,STREET_Y-10,11,true);
+  ctx.fillStyle='#0a0e24'; ctx.fillRect(vx+12,STREET_Y-22,vw-24,12);
+
+  const tbg=ctx.createLinearGradient(vx,vy+vh-22,vx,vy+vh);
+  tbg.addColorStop(0,b.shopWallL); tbg.addColorStop(1,b.shopDark);
+  ctx.fillStyle=tbg; ctx.fillRect(vx,vy+vh-22,vw,22);
+  ctx.fillStyle=b.accentC+'44'; ctx.fillRect(vx,vy+vh-23,vw,2);
+
+  ctx.fillStyle=b.shopDark; ctx.fillRect(vx+8,vy,4,vh-22);
+  ctx.fillRect(vx+vw-12,vy,4,vh-22);
+  ctx.fillRect(vx+8,vy,vw-16,6);
+
+  for(let i=0;i<7;i++){
+    ctx.fillStyle=(i%2===0)?b.awningA:b.awningB;
+    ctx.fillRect(vx+8+i*(vw-16)/7,vy,Math.ceil((vw-16)/7)+1,22);
+  }
+  ctx.fillStyle=b.awningA+'dd'; ctx.fillRect(vx+8,vy+22,vw-16,5);
+  for(let i=0;i<8;i++){
+    ctx.fillStyle=b.awningB+'cc';
+    ctx.beginPath(); ctx.arc(vx+16+i*17,vy+27,7,0,Math.PI); ctx.fill();
+  }
+
+  ctx.fillStyle='#888'; ctx.fillRect(vx+14,vy+30,vw-28,3);
+  const cColors=['#cc4444','#4444cc','#44cc44','#cc44cc','#cccc44','#44cccc','#cc8844'];
+  for(let i=0;i<7;i++){
+    const cx2=vx+18+i*19;
+    ctx.strokeStyle='#888'; ctx.lineWidth=1.5;
+    ctx.beginPath(); ctx.moveTo(cx2,vy+30); ctx.lineTo(cx2,vy+36); ctx.stroke();
+    ctx.fillStyle=cColors[i];
+    ctx.fillRect(cx2-7,vy+36,14,22);
+    ctx.fillStyle=cColors[i]+'88';
+    ctx.fillRect(cx2-7,vy+36,6,22);
+  }
+
+  ctx.fillStyle=b.signBg; ctx.fillRect(vx+22,vy+59,vw-44,16);
+  ctx.fillStyle=b.signTxt; ctx.font='7px "Press Start 2P"'; ctx.textAlign='center';
+  ctx.fillText(b.name,vx+vw/2,vy+71);
+
+  ctx.fillStyle=b.shopDark; ctx.fillRect(vx+vw-2,vy+vh-22,20,22);
+  ctx.fillStyle=b.awningB+'88'; ctx.fillRect(vx+vw-2,vy+vh-22,20,6);
+  ctx.fillStyle='#8a7060'; ctx.fillRect(vx+vw+16,vy+vh-22,3,22);
+}
+
+function drawIceCreamCart(){
+  const b=biz;
+  const vx=4, vy=STREET_Y-105, vw=150, vh=82;
+  drawWheel(vx+18,STREET_Y-14,16,true);
+  drawWheel(vx+vw-16,STREET_Y-14,16,true);
+  ctx.fillStyle='#1a0814'; ctx.fillRect(vx+16,STREET_Y-30,vw-32,16);
+
+  for(let i=0;i<6;i++){
+    ctx.fillStyle=(i%2===0)?'#ffcce8':'#fff8fc';
+    ctx.fillRect(vx+i*(vw/6),vy,Math.ceil(vw/6)+1,vh);
+  }
+  rr(vx,vy,vw,vh,8); ctx.strokeStyle='#cc6699'; ctx.lineWidth=2; ctx.stroke();
+
+  const ux=vx+vw*.6, uy=vy-36;
+  ctx.fillStyle='#cc2266'; ctx.fillRect(ux-1,uy,3,36+vh*.3);
+  for(let i=0;i<6;i++){
+    const a=-Math.PI/2+i*Math.PI/3;
+    const a2=-Math.PI/2+(i+.5)*Math.PI/3;
+    ctx.fillStyle=(i%2===0)?b.awningA:'#ff88cc';
+    ctx.beginPath();
+    ctx.moveTo(ux,uy);
+    ctx.lineTo(ux+Math.cos(a)*44,uy+Math.sin(a)*22);
+    ctx.quadraticCurveTo(ux+Math.cos(a2)*50,uy+Math.sin(a2)*26,ux+Math.cos(a+Math.PI/3)*44,uy+Math.sin(a+Math.PI/3)*22);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(ux,uy,5,0,Math.PI*2); ctx.fill();
+
+  ctx.fillStyle='#880044'; ctx.fillRect(vx+8,vy+10,50,vh-20);
+  ctx.fillStyle='#cc2266'; ctx.fillRect(vx+10,vy+12,46,16);
+  const scoopC=['#ff99cc','#ffeeaa','#99ddff'];
+  for(let i=0;i<3;i++){
+    ctx.fillStyle=scoopC[i];
+    ctx.beginPath(); ctx.arc(vx+18+i*14,vy+20,9,0,Math.PI*2); ctx.fill();
+  }
+
+  ctx.fillStyle=b.signBg; ctx.fillRect(vx+10,vy+vh-28,vw-20,16);
+  ctx.fillStyle=b.signTxt; ctx.font='7px "Press Start 2P"'; ctx.textAlign='center';
+  ctx.fillText(b.name,vx+vw/2,vy+vh-16);
+
+  ctx.fillStyle='#d09050';
+  ctx.beginPath(); ctx.moveTo(vx+28,vy-8); ctx.lineTo(vx+16,vy-34); ctx.lineTo(vx+40,vy-34); ctx.closePath(); ctx.fill();
+  ctx.fillStyle='#ffaacc';
+  ctx.beginPath(); ctx.arc(vx+28,vy-34,12,Math.PI,Math.PI*2); ctx.fill();
+  ctx.fillStyle='#fff';
+  ctx.beginPath(); ctx.arc(vx+26,vy-38,5,0,Math.PI*2); ctx.fill();
+
+  ctx.fillStyle='#cc6699'; ctx.fillRect(vx+vw-6,vy+vh*.5,24,vh*.5);
+  ctx.fillStyle='#ffccee'; ctx.fillRect(vx+vw-6,vy+vh*.5,24,6);
+}
+
+function drawFlowerCart(){
+  const b=biz;
+  const vx=5, vy=STREET_Y-108, vw=148, vh=86;
+  drawWheel(vx+16,STREET_Y-16,18,true);
+  drawWheel(vx+vw-14,STREET_Y-16,18,true);
+
+  ctx.fillStyle='#6a3e10'; ctx.fillRect(vx+12,STREET_Y-36,vw-24,20);
+  for(let i=0;i<6;i++) {
+    ctx.fillStyle=(i%2===0)?'#7a4a16':'#6a3e10';
+    ctx.fillRect(vx+14+i*21,STREET_Y-36,19,20);
+  }
+  ctx.fillStyle='#5a3208'; ctx.fillRect(vx+12,STREET_Y-38,4,22);
+  ctx.fillRect(vx+vw-16,STREET_Y-38,4,22);
+
+  rr(vx+8,vy+22,vw-16,vh-28,6,'#5a3208');
+  rr(vx+10,vy+24,vw-20,vh-32,5,'#7a4a16');
+  ctx.fillStyle='#3a2008'; ctx.fillRect(vx+10,vy+42,vw-20,vh-32-(42-(vy+24-vy)));
+
+  const fDefs=[
+    {cx:vx+24,cy:vy+34,r:8,c:'#ff6688',stem:'#2a6a10'},
+    {cx:vx+40,cy:vy+28,r:7,c:'#ffcc00',stem:'#2a6a10'},
+    {cx:vx+55,cy:vy+36,r:9,c:'#ff88cc',stem:'#3a7a14'},
+    {cx:vx+70,cy:vy+26,r:7,c:'#ff4466',stem:'#2a6a10'},
+    {cx:vx+85,cy:vy+34,r:8,c:'#ffffff',stem:'#2a6a10'},
+    {cx:vx+100,cy:vy+28,r:7,c:'#ffaa44',stem:'#3a7a14'},
+    {cx:vx+115,cy:vy+35,r:9,c:'#aa88ff',stem:'#2a6a10'},
+    {cx:vx+130,cy:vy+30,r:7,c:'#66ccff',stem:'#2a6a10'},
+    {cx:vx+32,cy:vy+24,r:6,c:'#ff99aa',stem:'#2a6a10'},
+    {cx:vx+60,cy:vy+22,r:6,c:'#ffee66',stem:'#3a7a14'},
+    {cx:vx+92,cy:vy+23,r:7,c:'#cc88ff',stem:'#2a6a10'},
+    {cx:vx+120,cy:vy+24,r:6,c:'#ff7744',stem:'#3a7a14'},
+  ];
+  fDefs.forEach(f=>{
+    ctx.strokeStyle=f.stem; ctx.lineWidth=1.5;
+    ctx.beginPath(); ctx.moveTo(f.cx,f.cy+f.r); ctx.lineTo(f.cx,f.cy+f.r+12); ctx.stroke();
+    for(let p=0;p<5;p++){
+      const a2=p*Math.PI*2/5;
+      ctx.fillStyle=f.c;
+      ctx.beginPath(); ctx.ellipse(f.cx+Math.cos(a2)*f.r*.7,f.cy+Math.sin(a2)*f.r*.7,f.r*.55,f.r*.35,a2,0,Math.PI*2); ctx.fill();
+    }
+    ctx.fillStyle='#ffee88'; ctx.beginPath(); ctx.arc(f.cx,f.cy,f.r*.32,0,Math.PI*2); ctx.fill();
+  });
+
+  ctx.fillStyle=b.awningA; ctx.fillRect(vx+4,vy,vw-8,16);
+  for(let i=0;i<5;i++){
+    ctx.fillStyle=(i%2===0)?b.awningA:b.awningB;
+    ctx.fillRect(vx+4+i*(vw-8)/5,vy,(vw-8)/5,16);
+  }
+  ctx.fillStyle=b.awningA+'cc'; ctx.fillRect(vx+4,vy+14,vw-8,5);
+
+  ctx.fillStyle=b.signBg; ctx.fillRect(vx+22,vy+2,vw-44,14);
+  ctx.fillStyle=b.signTxt; ctx.font='6px "Press Start 2P"'; ctx.textAlign='center';
+  ctx.fillText(b.name,vx+vw/2,vy+12);
+
+  ctx.fillStyle='#6a3e10'; ctx.fillRect(vx+vw-6,vy+20,22,66);
+  ctx.fillStyle='#7a4a16'; ctx.fillRect(vx+vw-6,vy+20,22,8);
+}
+
+function drawBakeryVan(){
+  const b=biz;
+  const vx=6, vy=STREET_Y-104, vw=150, vh=86;
+  drawWheel(vx+22,STREET_Y-12,12,false);
+  drawWheel(vx+vw-18,STREET_Y-12,12,false);
+  ctx.fillStyle='#241505'; ctx.fillRect(vx+10,STREET_Y-24,vw-20,12);
+
+  // Warm wooden van body
+  const bg=ctx.createLinearGradient(vx,vy,vx,vy+vh);
+  bg.addColorStop(0,'#e8c890'); bg.addColorStop(1,'#c89858');
+  rr(vx,vy,vw,vh,10); ctx.fillStyle=bg; ctx.fill();
+  ctx.strokeStyle='#a87838'; ctx.lineWidth=1.5; rr(vx,vy,vw,vh,10); ctx.stroke();
+
+  // Striped awning
+  ctx.fillStyle=b.awningA; rr(vx+4,vy-14,vw-8,18,5); ctx.fill();
+  for(let i=0;i<7;i++){
+    ctx.fillStyle=(i%2===0)?b.awningA:b.awningB;
+    ctx.fillRect(vx+8+i*(vw-16)/7,vy-2,(vw-16)/7,10);
+  }
+
+  // Sign
+  ctx.fillStyle=b.signBg; ctx.fillRect(vx+18,vy-11,vw-36,12);
+  ctx.fillStyle=b.signTxt; ctx.font='6px "Press Start 2P"'; ctx.textAlign='center';
+  ctx.fillText(b.name,vx+vw/2,vy-2);
+
+  // Display window with breads on shelves
+  ctx.fillStyle=b.shopDark; ctx.fillRect(vx+vw-58,vy+10,48,54);
+  ctx.fillStyle='#5a3a12'; // shelves
+  ctx.fillRect(vx+vw-58,vy+28,48,3); ctx.fillRect(vx+vw-58,vy+46,48,3);
+  // loaves & buns
+  const br=['#d89848','#e8b060','#c88038'];
+  for(let r=0;r<3;r++) for(let c=0;c<3;c++){
+    ctx.fillStyle=br[(r+c)%3];
+    rr(vx+vw-54+c*15, vy+14+r*18, 11, 8, 3); ctx.fill();
+  }
+  ctx.strokeStyle='#8a6028'; ctx.lineWidth=2; ctx.strokeRect(vx+vw-58,vy+10,48,54);
+
+  // Cab window left
+  ctx.fillStyle='#b0d8e8'; ctx.fillRect(vx+10,vy+12,26,22);
+  ctx.strokeStyle='#a87838'; ctx.lineWidth=2; ctx.strokeRect(vx+10,vy+12,26,22);
+
+  // Serving counter
+  ctx.fillStyle=b.awningB; ctx.fillRect(vx+10,vy+vh-14,vw-20,8);
+  // A pretzel on the counter
+  ctx.strokeStyle='#b87828'; ctx.lineWidth=3; ctx.lineCap='round';
+  ctx.beginPath(); ctx.arc(vx+30,vy+vh-22,7,0.2,Math.PI*2-0.2); ctx.stroke();
+  ctx.lineCap='butt';
+
+  // Warm steam
+  ctx.strokeStyle=b.accentL+'66'; ctx.lineWidth=1.5; ctx.lineCap='round';
+  for(let i=0;i<2;i++){
+    const sx=vx+vw/2-4+i*10;
+    ctx.beginPath(); ctx.moveTo(sx,vy-14);
+    ctx.bezierCurveTo(sx-3,vy-20,sx+3,vy-26,sx,vy-32); ctx.stroke();
+  }
+  ctx.lineCap='butt';
+}
+
+function drawJuiceCart(){
+  const b=biz;
+  const vx=5, vy=STREET_Y-102, vw=150, vh=82;
+  drawWheel(vx+18,STREET_Y-12,14,true);
+  drawWheel(vx+vw-16,STREET_Y-12,14,true);
+  ctx.fillStyle='#142806'; ctx.fillRect(vx+16,STREET_Y-26,vw-32,14);
+
+  // Bright green cart body
+  const bg=ctx.createLinearGradient(vx,vy,vx,vy+vh);
+  bg.addColorStop(0,'#c8f090'); bg.addColorStop(1,'#88bb44');
+  rr(vx,vy,vw,vh,8); ctx.fillStyle=bg; ctx.fill();
+  ctx.strokeStyle='#6a9a20'; ctx.lineWidth=1.5; rr(vx,vy,vw,vh,8); ctx.stroke();
+
+  // Leafy scalloped awning
+  ctx.fillStyle=b.awningA; ctx.fillRect(vx+2,vy,vw-4,12);
+  for(let i=0;i<8;i++){
+    ctx.fillStyle=(i%2===0)?b.awningA:b.awningB;
+    ctx.beginPath(); ctx.arc(vx+12+i*17,vy+12,8,0,Math.PI); ctx.fill();
+  }
+
+  // Sign
+  ctx.fillStyle=b.signBg; ctx.fillRect(vx+16,vy+16,vw-32,14);
+  ctx.fillStyle=b.signTxt; ctx.font='6px "Press Start 2P"'; ctx.textAlign='center';
+  ctx.fillText(b.name,vx+vw/2,vy+26);
+
+  // Row of fruit
+  const fruit=['#ff9922','#ffcc22','#ff5544','#88cc22'];
+  for(let i=0;i<5;i++){
+    ctx.fillStyle=fruit[i%4];
+    ctx.beginPath(); ctx.arc(vx+22+i*20, vy+44, 7, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle='#3a7a14'; ctx.fillRect(vx+21+i*20, vy+35, 2, 3); // stem
+  }
+
+  // Juice dispenser
+  ctx.fillStyle='#3a5a10'; ctx.fillRect(vx+vw-42,vy+38,30,vh-46);
+  ctx.fillStyle='#ffcc44'; ctx.fillRect(vx+vw-40,vy+40,26,12); // juice level
+  ctx.fillStyle='#88bb22'; ctx.fillRect(vx+vw-30,vy+vh-10,6,4); // tap
+
+  // A tall glass with straw on the counter
+  ctx.fillStyle='#eaffd0'; rr(vx+22,vy+vh-24,10,18,2); ctx.fill();
+  ctx.fillStyle='#ffaa33'; rr(vx+22,vy+vh-18,10,12,2); ctx.fill();
+  ctx.strokeStyle='#ff5588'; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.moveTo(vx+30,vy+vh-30); ctx.lineTo(vx+27,vy+vh-14); ctx.stroke();
+}
+
+// ── Rival food truck ────────────────────────────────────
+function drawRival(lane){
+  if(!rival.active || rival.laneKey!==lane.key) return;
+  const rx=rival.x, ry=lane.streetY;
+  const w=46, h=40;
+  const bx=rx-w/2, by=ry-h-6;
+
+  ctx.save();
+  ctx.fillStyle='#1a0505';
+  ctx.beginPath(); ctx.arc(bx+10,ry-2,6,0,Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(bx+w-10,ry-2,6,0,Math.PI*2); ctx.fill();
+
+  const g=ctx.createLinearGradient(bx,by,bx,by+h);
+  g.addColorStop(0,'#8a1424'); g.addColorStop(1,'#3a0510');
+  rr(bx,by,w,h,6); ctx.fillStyle=g; ctx.fill();
+
+  ctx.save();
+  rr(bx,by,w,h,6); ctx.clip();
+  for(let i=-1;i<5;i++){
+    ctx.fillStyle = i%2===0 ? '#ffcc00' : '#1a0505';
+    ctx.fillRect(bx+i*12,by+h-13,7,16);
+  }
+  ctx.restore();
+
+  ctx.strokeStyle='#ff3355'; ctx.lineWidth=1.5;
+  rr(bx,by,w,h,6); ctx.stroke();
+
+  ctx.font='16px serif'; ctx.textAlign='center';
+  ctx.fillText('\uD83D\uDC80', rx, by+h*0.48);
+
+  // Warning label so the player understands what's happening
+  const rname=rivalName();
+  if(rival.state==='active'){
+    const pulse=.6+.4*Math.sin(tick*.2);
+    ctx.globalAlpha=pulse;
+    ctx.font='5px "Press Start 2P"'; ctx.fillStyle='#ff5577';
+    ctx.shadowColor='#ff1133'; ctx.shadowBlur=6;
+    ctx.fillText(rname, rx, by-12);
+    ctx.shadowBlur=0; ctx.globalAlpha=1;
+  } else {
+    ctx.font='5px "Press Start 2P"'; ctx.fillStyle='#ff5577';
+    ctx.fillText(rname, rx, by-12);
+  }
+  ctx.restore();
+}
+
+// From day 5+ the rival becomes a named corporate clone.
+function rivalName(){ return dayCount>=5 ? 'MEGA-CORP' : 'RIVAL'; }
+
+// ── Customer pixel person (lane-aware) ────────────────
+function drawCustomerAt(cu,lane){
+  const y=lane.streetY, x=cu.x;
+  const f=Math.floor(cu.frame)%2;
+  const compact=vendorKeys.length>=3;
+  const OUT='#140a12';
+  const skin=cu.skinC, skinD=shade(cu.skinC,-28);
+  const shirt=cu.shirtC, shirtL=shade(cu.shirtC,26);
+  ctx.save();
+
+  // Ground shadow
+  ctx.fillStyle='rgba(0,0,0,0.25)';
+  ctx.beginPath(); ctx.ellipse(x,y+1,8,3,0,0,Math.PI*2); ctx.fill();
+
+  // Tiny legs (little bounce via frame)
+  const lb=(f===0)?0:1;
+  ctx.fillStyle=OUT; ctx.fillRect(x-5,y-2,10,9);
+  ctx.fillStyle='#1e2040';
+  ctx.fillRect(x-4,y-1+lb,3,6-lb);
+  ctx.fillRect(x+1,y-1+(1-lb),3,6-(1-lb));
+  ctx.fillStyle='#3a2010';
+  ctx.fillRect(x-4,y+5,3,2); ctx.fillRect(x+1,y+5,3,2); // shoes
+
+  // Small round body with outline + highlight
+  rr(x-6,y-12,12,11,3); ctx.fillStyle=OUT; ctx.fill();
+  rr(x-5,y-11,10,9,3);  ctx.fillStyle=shirt; ctx.fill();
+  rr(x-5,y-11,10,4,3);  ctx.fillStyle=shirtL; ctx.fill();
+
+  // Big head (chibi), thick outline
+  rr(x-8,y-26,16,16,5); ctx.fillStyle=OUT; ctx.fill();
+  rr(x-7,y-25,14,14,4); ctx.fillStyle=skin; ctx.fill();
+  rr(x-7,y-16,14,3,2);  ctx.fillStyle=skinD; ctx.fill();  // jaw shade
+  // hair cap
+  rr(x-7,y-25,14,6,4);  ctx.fillStyle='#2a1808'; ctx.fill();
+  ctx.fillStyle='#2a1808'; ctx.fillRect(x-7,y-21,14,2);
+  ctx.fillStyle='#4a2c10'; ctx.fillRect(x-6,y-24,7,1);   // hair shine
+
+  // Big expressive eyes (look toward walk direction)
+  const ex=cu.dir>0?1:-1;
+  ctx.fillStyle='#fff';
+  ctx.fillRect(x-4+(ex>0?1:0),y-18,3,3);
+  ctx.fillRect(x+2+(ex>0?1:0),y-18,3,3);
+  ctx.fillStyle='#111';
+  ctx.fillRect(x-3+(ex>0?2:0),y-17,2,2);
+  ctx.fillRect(x+3+(ex>0?1:0),y-17,2,2);
+  // blush
+  ctx.fillStyle='rgba(232,120,110,0.7)';
+  ctx.fillRect(x-6,y-14,2,2); ctx.fillRect(x+4,y-14,2,2);
+
+  if(cu.state==='served'){
+    ctx.globalAlpha=Math.max(0,cu.servedAlpha||1);
+    // Brief teal/purple Centrapay flash right after the tap, then a happy face
+    if(cu.servedFlash>0){
+      drawCentrapayIcon(x, y-(compact?40:48), 1, compact?13:17, compact?17:22, true);
+    } else {
+      ctx.font='10px serif'; ctx.textAlign='center';
+      ctx.fillText('\uD83D\uDE0A',x,y-32);
+    }
+    ctx.globalAlpha=1;
+  }
+
+  if(cu.state==='poached'){
+    // Clearly flag as tappable — pulsing prompt above their head
+    const pulse=.55+.45*Math.sin(tick*.22);
+    ctx.save(); ctx.globalAlpha=pulse;
+    ctx.fillStyle='#ff4466'; ctx.shadowColor='#ff2244'; ctx.shadowBlur=12;
+    ctx.beginPath(); ctx.arc(x,y-34,11,0,Math.PI*2); ctx.fill();
+    ctx.shadowBlur=0; ctx.fillStyle='#fff';
+    ctx.font='6px "Press Start 2P"'; ctx.textAlign='center';
+    ctx.fillText('TAP',x,y-32);
+    ctx.restore();
+    // Small exclamation to reinforce urgency
+    ctx.font='9px serif'; ctx.textAlign='center';
+    ctx.fillText('\u2757',x,y-48);
+  }
+
+  if(cu.state==='returning'){
+    ctx.font='9px serif'; ctx.textAlign='center';
+    ctx.fillText('\uD83D\uDC4D',x,y-32);
+  }
+
+  if(cu.state==='waiting'){
+    const ratio=1-(cu.waitTimer/cu.waitMax);
+    drawCentrapayIcon(x, y-(compact?40:48), ratio, compact?13:17, compact?17:22);
+  }
+
+  ctx.restore();
+}
+
+// ── HUD ───────────────────────────────────────────────
+function drawHUD(){
+  ctx.fillStyle='rgba(0,0,0,0.6)'; ctx.fillRect(0,0,W,50);
+  ctx.fillStyle='#ffaa3340'; ctx.fillRect(0,48,W,2);
+
+  // Money (top-left)
+  ctx.font='10px "Press Start 2P"'; ctx.fillStyle='#ffd28a';
+  ctx.shadowColor='#ffaa33'; ctx.shadowBlur=8;
+  ctx.textAlign='left'; ctx.fillText('$'+money.toFixed(2),14,22);
+  ctx.shadowBlur=0;
+
+  // Rent due tonight (second line, left) — coloured by affordability so
+  // players know to set money aside before the day ends.
+  const rent=projectedRent();
+  const afford=money>=rent;
+  ctx.font='6px "Press Start 2P"';
+  ctx.fillStyle=afford?'#8fdf9f':'#ff7a7a';
+  ctx.fillText('RENT TONIGHT: $'+rent.toFixed(2),14,40);
+
+  // Served + Day (right)
+  ctx.font='7px "Press Start 2P"'; ctx.fillStyle='#ffaa3388'; ctx.textAlign='right';
+  ctx.fillText('SERVED: '+totalServed,W-14,22);
+  ctx.fillStyle='#ffaa3366';
+  ctx.fillText('DAY '+dayCount,W-14,40);
+
+  // Deadline bar just under the HUD box
+  const ratio=Math.max(0,1-dayTimer/MODE().dayLen);
+  let barColor='#5fd35f';
+  if(ratio<0.25) barColor='#ff4444'; else if(ratio<0.5) barColor='#ffcc44';
+  ctx.fillStyle='rgba(0,0,0,0.4)'; ctx.fillRect(0,50,W,4);
+  ctx.fillStyle=barColor;
+  const pulseA = ratio<0.15 ? (0.7+0.3*Math.sin(tick*.3)) : 1;
+  ctx.globalAlpha=pulseA;
+  ctx.fillRect(0,50,W*ratio,4);
+  ctx.globalAlpha=1;
+
+  // "TILL CLOSE" label centred over the bar
+  ctx.font='5px "Press Start 2P"'; ctx.fillStyle='#ffffff55'; ctx.textAlign='center';
+  ctx.fillText('TILL CLOSE',W/2,40);
+}
+
+// ── Bottom info panel ─────────────────────────────────
+function drawPanel(){
+  ctx.fillStyle='rgba(0,0,0,0.6)'; ctx.fillRect(0,PANEL_Y,W,H-PANEL_Y);
+  ctx.fillStyle='#ffaa3330'; ctx.fillRect(0,PANEL_Y,W,2);
+
+  if(vendorKeys.length===1){
+    const key=vendorKeys[0];
+    const b=BIZES[key];
+    const vd=vendorData[key];
+
+    ctx.font='8px "Press Start 2P"'; ctx.fillStyle=b.accentL;
+    ctx.textAlign='left'; ctx.shadowColor=b.accentC; ctx.shadowBlur=6;
+    ctx.fillText(b.name,16,PANEL_Y+22); ctx.shadowBlur=0;
+
+    ctx.font='6px "Press Start 2P"';
+    const waiting=vd.customers.filter(cu=>cu.state==='waiting');
+    const walking=vd.customers.filter(cu=>cu.state==='walking');
+    const poached=vd.customers.filter(cu=>cu.state==='poached');
+
+    if(poached.length>0){
+      ctx.fillStyle='#ff5577'; ctx.shadowColor='#ff2244'; ctx.shadowBlur=6;
+      ctx.fillText(rivalName()+'! TAP FLEEING CUSTOMER TO WIN BACK!',16,PANEL_Y+42); ctx.shadowBlur=0;
+    } else if(waiting.length>1){
+      ctx.fillStyle='#ffcc44'; ctx.shadowColor='#ffcc44'; ctx.shadowBlur=6;
+      ctx.fillText('GROUP! TAP EACH CENTRAPAY TO SERVE!',16,PANEL_Y+42); ctx.shadowBlur=0;
+    } else if(waiting.length===1){
+      ctx.fillStyle='#ffcc44'; ctx.shadowColor='#ffcc44'; ctx.shadowBlur=6;
+      ctx.fillText('\u25BA TAP THE CENTRAPAY TO SERVE!',16,PANEL_Y+42); ctx.shadowBlur=0;
+    } else if(walking.length>1){
+      ctx.fillStyle=b.accentC+'aa';
+      ctx.fillText('A GROUP IS APPROACHING...',16,PANEL_Y+42);
+    } else if(walking.length===1){
+      ctx.fillStyle=b.accentC+'88';
+      ctx.fillText('CUSTOMER APPROACHING...',16,PANEL_Y+42);
+    } else {
+      ctx.fillStyle=b.accentC+'55';
+      ctx.fillText('NEXT CUSTOMER INCOMING...',16,PANEL_Y+42);
+    }
+
+    ctx.font='6px "Press Start 2P"'; ctx.textAlign='right';
+    const nextT=nextVendorThreshold();
+    if(nextT!==null){
+      ctx.fillStyle='#ffaa3399';
+      ctx.fillText('NEXT CART @ '+nextT,W-100,PANEL_Y+22);
+    } else {
+      ctx.fillStyle='#ffd24a';
+      ctx.fillText('ALL CARTS',W-100,PANEL_Y+22);
+    }
+    ctx.fillStyle=b.accentC+'66';
+    ctx.fillText(b.product+': $'+effPrice(key).toFixed(2),W-100,PANEL_Y+38);
+
+  } else {
+    ctx.font='6px "Press Start 2P"'; ctx.fillStyle='#ffd28a';
+    ctx.textAlign='left';
+    ctx.fillText(vendorKeys.length+' CARTS \u2014 TAP A LANE TO SERVE',16,PANEL_Y+20);
+
+    let cx2=16;
+    const chipY=PANEL_Y+36;
+    vendorKeys.forEach(key=>{
+      const b=BIZES[key];
+      ctx.fillStyle=b.accentC; ctx.beginPath(); ctx.arc(cx2+3,chipY-2,3,0,Math.PI*2); ctx.fill();
+      ctx.font='5px "Press Start 2P"'; ctx.fillStyle=b.accentL; ctx.textAlign='left';
+      const label=b.name+' $'+effPrice(key).toFixed(2);
+      ctx.fillText(label,cx2+10,chipY);
+      cx2+=10+ctx.measureText(label).width+14;
+    });
+
+    ctx.font='6px "Press Start 2P"'; ctx.textAlign='center';
+    const nextT=nextVendorThreshold();
+    if(nextT!==null){
+      ctx.fillStyle='#ffaa3399';
+      ctx.fillText('NEXT CART UNLOCKS @ '+nextT+' SALES',W/2,PANEL_Y+56);
+    } else {
+      ctx.fillStyle='#ffd24a';
+      ctx.fillText('ALL 4 CARTS RUNNING!',W/2,PANEL_Y+56);
+    }
+  }
+
+  for(let i=0;i<3;i++){
+    const pulse=.35+.35*Math.sin(tick*.08+i*1.2);
+    ctx.fillStyle='#ffaa33'; ctx.globalAlpha=pulse;
+    ctx.beginPath(); ctx.arc(W/2-12+i*12,H-10,2,0,Math.PI*2); ctx.fill();
+    ctx.globalAlpha=1;
+  }
+}
+
+// ── Particles ─────────────────────────────────────────
+function drawPops(){
+  pops.forEach(p=>{
+    ctx.save(); ctx.globalAlpha=Math.max(0,p.life);
+    ctx.font=(p.sz||9)+'px "Press Start 2P"';
+    ctx.textAlign='center';
+    if(p.glow2){
+      ctx.shadowColor=p.glow2; ctx.shadowBlur=12;
+      ctx.fillStyle=p.c; ctx.fillText(p.t,p.x,p.y);
+      ctx.shadowBlur=0;
+    } else {
+      ctx.fillStyle=p.c; ctx.shadowColor=p.c; ctx.shadowBlur=8;
+      ctx.fillText(p.t,p.x,p.y);
+    }
+    ctx.restore();
+  });
+}
+function drawCoins(){
+  coins.forEach(cn=>{
+    ctx.save(); ctx.globalAlpha=Math.max(0,cn.life);
+    const col=cn.c||'#ffcc44';
+    ctx.fillStyle=col; ctx.shadowColor=col; ctx.shadowBlur=6;
+    ctx.beginPath(); ctx.arc(cn.x,cn.y,cn.r,0,Math.PI*2); ctx.fill();
+    ctx.restore();
+  });
+}
+
+// ── Lane layout for multi-vendor mode ──────────────────
+function computeLanes(){
+  const N=vendorKeys.length;
+  const totalH=PANEL_Y-HUD_H;
+  const laneH=totalH/N;
+  return vendorKeys.map((key,i)=>{
+    const y0=HUD_H+i*laneH, y1=y0+laneH;
+    const streetY=(N===1)?STREET_Y:Math.round(y0+laneH*0.80);
+    return {key,b:BIZES[key],y0,y1,h:laneH,streetY,idx:i};
+  });
+}
+
+function drawLaneDivider(lane){
+  ctx.strokeStyle='rgba(255,255,255,0.06)'; ctx.lineWidth=1;
+  ctx.beginPath(); ctx.moveTo(0,lane.y0); ctx.lineTo(W,lane.y0); ctx.stroke();
+  ctx.fillStyle=lane.b.accentC+'2a'; ctx.fillRect(0,lane.y0-1,W,2);
+}
+
+// Is this lane where the action is (a customer waiting/poached, or the rival)?
+function laneIsActive(lane){
+  const vd=vendorData[lane.key];
+  if(rival.active && rival.laneKey===lane.key) return true;
+  if(vd) return vd.customers.some(cu=>cu.state==='waiting'||cu.state==='poached'||cu.state==='returning');
+  return false;
+}
+
+function drawMultiWorldBG(){
+  // Base night gradient
+  const sg=ctx.createLinearGradient(0,0,0,PANEL_Y);
+  sg.addColorStop(0,'#0a0a16'); sg.addColorStop(1,'#06060c');
+  ctx.fillStyle=sg; ctx.fillRect(0,HUD_H,W,PANEL_Y-HUD_H);
+
+  // Stars (drifting parallax — bigger stars drift faster)
+  bgPts.forEach(p=>{
+    p.x-=(p.s>1.5?0.10:0.045);
+    if(p.x<-3) p.x=W+3;
+    const yy=HUD_H+(p.y%(PANEL_Y-HUD_H));
+    const br=.1+.25*Math.abs(Math.sin(tick*.013+p.b*9));
+    ctx.fillStyle='rgba(200,210,255,'+br*.4+')';
+    ctx.fillRect(p.x,yy,p.s,p.s);
+  });
+
+  // Per-lane tinted band + ground strip + active highlight
+  lanes.forEach(lane=>{
+    const b=lane.b;
+    // Territory tint (very subtle wash of the business colour)
+    const tg=ctx.createLinearGradient(0,lane.y0,0,lane.y1);
+    tg.addColorStop(0,b.accentC+'0c');
+    tg.addColorStop(1,b.accentC+'04');
+    ctx.fillStyle=tg; ctx.fillRect(0,lane.y0,W,lane.h);
+
+    // Horizon glow hugging this lane's skyline (16-bit dusk band)
+    const hzn=lane.streetY-6;
+    const hgl=ctx.createLinearGradient(0,hzn-26,0,hzn);
+    hgl.addColorStop(0,'rgba(0,0,0,0)');
+    hgl.addColorStop(1,b.accentC+'22');
+    ctx.fillStyle=hgl; ctx.fillRect(0,hzn-26,W,26);
+
+    // Distant skyline silhouette along this lane's horizon
+    const horizon=lane.streetY-6;
+    ctx.fillStyle=b.shopDark+'88';
+    const seed=lane.idx*7+3;
+    for(let bx=120;bx<W;bx+=26){
+      const hh=14+((bx*seed)%22);
+      ctx.fillRect(bx,horizon-hh,20,hh);
+      ctx.fillStyle=b.accentC+'1e';
+      for(let wy=horizon-hh+4;wy<horizon-4;wy+=8) ctx.fillRect(bx+4,wy,4,4);
+      ctx.fillStyle=b.shopDark+'88';
+    }
+
+    // Ground strip so customers aren't walking on nothing
+    ctx.fillStyle=b.groundC||'#0a0a10'; ctx.fillRect(0,lane.streetY,W,lane.y1-lane.streetY);
+    ctx.fillStyle=b.accentC+'22'; ctx.fillRect(0,lane.streetY,W,2);
+    // Pavement dashes
+    ctx.strokeStyle=b.accentC+'14'; ctx.lineWidth=1; ctx.setLineDash([14,12]);
+    ctx.beginPath(); ctx.moveTo(0,lane.streetY+10); ctx.lineTo(W,lane.streetY+10); ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Active-lane highlight — draws the eye to where the action is
+    if(laneIsActive(lane)){
+      const pulse=.5+.5*Math.sin(tick*.12);
+      ctx.save(); ctx.globalAlpha=.14+.12*pulse;
+      const hg=ctx.createLinearGradient(0,lane.y0,0,lane.y1);
+      hg.addColorStop(0,b.accentL+'00');
+      hg.addColorStop(0.5,b.accentL+'ff');
+      hg.addColorStop(1,b.accentL+'00');
+      ctx.fillStyle=hg; ctx.fillRect(0,lane.y0,6,lane.h);
+      ctx.fillRect(W-6,lane.y0,6,lane.h);
+      ctx.restore();
+    }
+  });
+}
+
+// ── Compact cart — used whenever 2+ vendors share the screen ──
+function drawCompactCart(lane){
+  const b=lane.b;
+  const cw=92, ch=Math.max(44,Math.min(100,lane.h-46));
+  const cx=10+cartShift(lane.key);
+  // Anchor the cart's wheel-line to the same ground the customers stand on
+  // (lane.streetY), instead of hanging it from the top of the lane — that's
+  // what was making carts look like they were floating.
+  const cy=lane.streetY-ch-3;
+  const active=laneIsActive(lane);
+
+  // Prestige cosmetic: a soft golden aura behind the cart.
+  if(cosmeticPrestige()){
+    ctx.save();
+    ctx.shadowColor='#ffd24a'; ctx.shadowBlur=16;
+    ctx.fillStyle='rgba(255,210,74,0.12)';
+    rr(cx-3,cy-3,cw+6,ch+6,10); ctx.fill();
+    ctx.restore();
+  }
+
+  const OUT='#140a08';
+  // Chunky hubcap wheels
+  [cx+18, cx+cw-18].forEach(wx=>{
+    ctx.fillStyle=OUT; ctx.beginPath(); ctx.arc(wx,cy+ch+2,6,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle='#2a1408'; ctx.beginPath(); ctx.arc(wx,cy+ch+2,4,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle='#c8a040'; ctx.beginPath(); ctx.arc(wx,cy+ch+2,2,0,Math.PI*2); ctx.fill();
+  });
+
+  // Rounded body with thick outline + top highlight band
+  const rad=13;
+  rr(cx-2,cy-2,cw+4,ch+4,rad+2); ctx.fillStyle=OUT; ctx.fill();
+  const cg=ctx.createLinearGradient(cx,cy,cx,cy+ch);
+  cg.addColorStop(0,b.shopWallL); cg.addColorStop(1,b.shopWall);
+  rr(cx,cy,cw,ch,rad); ctx.fillStyle=cg; ctx.fill();
+  rr(cx,cy,cw,Math.max(10,ch*0.30),rad); ctx.fillStyle=shade(b.shopWallL,18); ctx.fill();
+  if(active){
+    ctx.save(); ctx.strokeStyle=b.accentL; ctx.lineWidth=2;
+    ctx.shadowColor=b.accentC; ctx.shadowBlur=8;
+    rr(cx,cy,cw,ch,rad); ctx.stroke(); ctx.restore();
+  }
+
+  // Scalloped awning with per-stripe shadow
+  rr(cx-3,cy-4,cw+6,10,5); ctx.fillStyle=OUT; ctx.fill();
+  const seg=cw/5;
+  for(let i=0;i<5;i++){
+    const x0=cx+i*seg;
+    ctx.fillStyle=(i%2===0)?b.awningA:b.awningB;
+    ctx.fillRect(x0,cy-3,seg+1,6);
+    ctx.beginPath(); ctx.arc(x0+seg/2,cy+3,seg/2,0,Math.PI); ctx.fill();
+    ctx.fillStyle=(i%2===0)?shade(b.awningA,-24):shade(b.awningB,-24);
+    ctx.fillRect(x0,cy+1,seg+1,2);
+  }
+
+  // Sign plate
+  rr(cx+cw*0.18,cy+ch-16,cw*0.64,12,3); ctx.fillStyle=b.signBg||'#f4e4c0'; ctx.fill();
+  ctx.font='5px "Press Start 2P"'; ctx.fillStyle=b.signTxt||'#3a2006'; ctx.textAlign='center';
+  ctx.fillText(b.name, cx+cw/2, cy+ch-7);
+
+  // Signature detail per business — recognisable at a glance
+  drawCartSignature(lane.key, cx, cy, cw, ch, b);
+
+  // Price tag below
+  ctx.font='5px "Press Start 2P"'; ctx.fillStyle=b.accentC;
+  ctx.textAlign='right';
+  ctx.fillText('$'+effPrice(lane.key).toFixed(2), cx+cw-2, cy+ch+16);
+}
+
+// Little iconic flourish so each compact cart is instantly identifiable
+function drawCartSignature(key,cx,cy,cw,ch,b){
+  const midX=cx+cw/2, midY=cy+ch*0.46;
+  ctx.save();
+  if(key==='coffee'){
+    // cup + rising steam
+    ctx.fillStyle='#f0e0c0'; ctx.fillRect(midX-7,midY-2,14,12);
+    ctx.fillStyle=b.accentC; ctx.fillRect(midX-9,midY-4,18,3);
+    ctx.strokeStyle=b.accentL+'99'; ctx.lineWidth=1.5; ctx.lineCap='round';
+    for(let i=0;i<2;i++){
+      const sx=midX-3+i*6;
+      ctx.beginPath(); ctx.moveTo(sx,midY-8);
+      ctx.bezierCurveTo(sx-3,midY-12,sx+3,midY-16,sx,midY-20); ctx.stroke();
+    }
+    ctx.lineCap='butt';
+  } else if(key==='icecream'){
+    // parasol + cone
+    ctx.fillStyle='#d09050';
+    ctx.beginPath(); ctx.moveTo(midX,midY+14); ctx.lineTo(midX-6,midY-2); ctx.lineTo(midX+6,midY-2); ctx.closePath(); ctx.fill();
+    ctx.fillStyle='#ffaacc'; ctx.beginPath(); ctx.arc(midX,midY-2,7,Math.PI,0); ctx.fill();
+    ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(midX-2,midY-4,2.5,0,Math.PI*2); ctx.fill();
+  } else if(key==='flowers'){
+    // little bouquet
+    const cols=[b.accentL,'#ff88aa','#ffcc44'];
+    for(let i=0;i<3;i++){
+      const fx=midX-8+i*8, fy=midY+2;
+      ctx.strokeStyle='#3a7a2a'; ctx.lineWidth=1.5;
+      ctx.beginPath(); ctx.moveTo(fx,fy); ctx.lineTo(fx,fy-12); ctx.stroke();
+      ctx.fillStyle=cols[i]; ctx.beginPath(); ctx.arc(fx,fy-14,4,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(fx,fy-14,1.5,0,Math.PI*2); ctx.fill();
+    }
+  } else if(key==='clothing'){
+    // hanging garment on a rail
+    ctx.strokeStyle='#aaa'; ctx.lineWidth=1.5;
+    ctx.beginPath(); ctx.moveTo(midX-14,midY-8); ctx.lineTo(midX+14,midY-8); ctx.stroke();
+    const gc=['#cc4466','#4466cc'];
+    for(let i=0;i<2;i++){
+      const gx=midX-7+i*14;
+      ctx.beginPath(); ctx.moveTo(gx,midY-8); ctx.lineTo(gx,midY-5); ctx.stroke();
+      ctx.fillStyle=gc[i]; ctx.fillRect(gx-5,midY-5,10,16);
+    }
+  } else if(key==='bakery'){
+    // a pretzel + a loaf
+    ctx.strokeStyle='#c88838'; ctx.lineWidth=2.5; ctx.lineCap='round';
+    ctx.beginPath(); ctx.arc(midX-6,midY,6,0.2,Math.PI*2-0.2); ctx.stroke();
+    ctx.lineCap='butt';
+    ctx.fillStyle='#e0a850'; rr(midX+4,midY-4,12,8,3); ctx.fill();
+    ctx.strokeStyle='#a87828'; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.moveTo(midX+8,midY-4); ctx.lineTo(midX+7,midY+4); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(midX+12,midY-4); ctx.lineTo(midX+11,midY+4); ctx.stroke();
+  } else if(key==='juice'){
+    // a glass with straw + a fruit slice
+    ctx.fillStyle='#eaffd0'; rr(midX-10,midY-6,9,15,2); ctx.fill();
+    ctx.fillStyle='#ffaa33'; rr(midX-10,midY,9,9,2); ctx.fill();
+    ctx.strokeStyle='#ff5588'; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.moveTo(midX-2,midY-11); ctx.lineTo(midX-5,midY+3); ctx.stroke();
+    ctx.fillStyle='#ff9922'; ctx.beginPath(); ctx.arc(midX+8,midY+2,6,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle='#ffcc66'; ctx.beginPath(); ctx.arc(midX+8,midY+2,3,0,Math.PI*2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// Walk speed is constant now — customer pace comes only from the per-cart
+// base speed plus the "get closer to customers" speed upgrade. No sales-based creep.
+function globalSpeedMult(){ return 1; }
+
+function drawUnlockFlash(){
+  ctx.fillStyle='rgba(255,200,120,'+(unlockFlash*0.25)+')';
+  ctx.fillRect(0,0,W,H);
+}
+
+function drawUnlockBanner(){
+  const p=unlockPopup;
+  ctx.save();
+  ctx.globalAlpha=Math.min(1,p.life*1.4);
+  ctx.fillStyle='rgba(0,0,0,0.62)';
+  ctx.fillRect(0,H/2-46,W,92);
+  ctx.fillStyle=(p.color||'#ffd24a')+'22';
+  ctx.fillRect(0,H/2-46,W,3); ctx.fillRect(0,H/2+43,W,3);
+  ctx.textAlign='center';
+  ctx.font='10px "Press Start 2P"'; ctx.fillStyle=p.color;
+  ctx.shadowColor=p.color; ctx.shadowBlur=14;
+  ctx.fillText(p.title||'NEW CART UNLOCKED!',W/2,H/2-10);
+  ctx.font='7px "Press Start 2P"'; ctx.fillStyle='#fff';
+  ctx.shadowBlur=6;
+  ctx.fillText(p.text,W/2,H/2+16);
+  ctx.restore();
+}
+
+// Transient top-screen banner for one-time hints and flavour beats.
+function drawHintBanner(){
+  const h=hintBanner;
+  const fade=Math.min(1, h.life);          // fade out in the last second
+  const yTop=HUD_H+8;
+  ctx.save();
+  ctx.globalAlpha=fade;
+  // Panel
+  ctx.fillStyle='rgba(8,6,14,0.9)';
+  rr(10,yTop,W-20,34,8); ctx.fill();
+  ctx.strokeStyle=(h.color||'#ffd24a')+'cc'; ctx.lineWidth=1.5;
+  rr(10,yTop,W-20,34,8); ctx.stroke();
+  // Word-wrapped text (2 lines max)
+  ctx.textAlign='center'; ctx.font='6px "Press Start 2P"';
+  ctx.fillStyle=h.color||'#ffd24a'; ctx.shadowColor=h.color||'#ffd24a'; ctx.shadowBlur=6;
+  const words=h.text.split(' ');
+  const lines=[]; let cur='';
+  words.forEach(w=>{
+    const test=cur?cur+' '+w:w;
+    if(ctx.measureText(test).width>W-44 && cur){ lines.push(cur); cur=w; }
+    else cur=test;
+  });
+  if(cur) lines.push(cur);
+  const startY=yTop+ (lines.length>1?13:20);
+  lines.slice(0,2).forEach((ln,i)=>ctx.fillText(ln,W/2,startY+i*11));
+  ctx.restore();
+}
+
+// ── Business selection screen ─────────────────────────
+// ── Mode select ───────────────────────────────────────
+function modeCards(){
+  return [
+    {key:'cozy',   x:24, y:150, w:W-48, h:130},
+    {key:'arcade', x:24, y:300, w:W-48, h:130},
+  ];
+}
+
+function drawModeSelect(){
+  ctx.fillStyle='#080810'; ctx.fillRect(0,0,W,H);
+  bgPts.forEach(p=>{
+    const br=.12+.2*Math.abs(Math.sin(tick*.015+p.b*8));
+    ctx.fillStyle='rgba(160,170,200,'+br+')';
+    ctx.fillRect(p.x,p.y,p.s,p.s);
+  });
+
+  ctx.textAlign='center';
+  ctx.font='20px "Press Start 2P"'; ctx.fillStyle='#ffd28a';
+  ctx.shadowColor='#e85d15'; ctx.shadowBlur=16;
+  ctx.fillText('FLOAT',W/2,84);
+  ctx.shadowBlur=0;
+  ctx.font='7px "Press Start 2P"'; ctx.fillStyle='#8a8aa0';
+  ctx.fillText('CHOOSE HOW YOU WANT TO PLAY',W/2,116);
+
+  modeCards().forEach(card=>{
+    const m=MODES[card.key];
+    const pulse=.86+.14*Math.sin(tick*.05+card.y*.01);
+
+    const cg=ctx.createLinearGradient(card.x,card.y,card.x,card.y+card.h);
+    cg.addColorStop(0,m.accent+'22'); cg.addColorStop(1,'#0c0c14');
+    rr(card.x,card.y,card.w,card.h,12); ctx.fillStyle=cg; ctx.fill();
+    ctx.strokeStyle=m.accent; ctx.lineWidth=2.5; ctx.globalAlpha=pulse;
+    rr(card.x,card.y,card.w,card.h,12); ctx.stroke(); ctx.globalAlpha=1;
+
+    // Icon
+    ctx.font='30px serif'; ctx.textAlign='left';
+    ctx.fillText(card.key==='cozy'?'\uD83C\uDF43':'\u26A1', card.x+22, card.y+50);
+
+    // Title
+    ctx.font='11px "Press Start 2P"'; ctx.fillStyle=m.accent;
+    ctx.shadowColor=m.accent; ctx.shadowBlur=8; ctx.textAlign='left';
+    ctx.fillText(m.label, card.x+72, card.y+40);
+    ctx.shadowBlur=0;
+
+    // Blurb (two lines)
+    ctx.font='6px "Press Start 2P"'; ctx.fillStyle='#c8c8d8';
+    m.blurb.split('\n').forEach((line,i)=>{
+      ctx.fillText(line, card.x+72, card.y+64+i*14);
+    });
+
+    // Feature chips
+    ctx.font='5px "Press Start 2P"'; ctx.fillStyle=m.accent+'cc';
+    const chips = card.key==='cozy'
+      ? ['SLOW CLOCK','FORGIVING','3 CARTS','NEVER LOSE']
+      : ['FAST CLOCK','HARD RENT','4 CARTS','BANKRUPTCY'];
+    chips.forEach((chip,i)=>{
+      const chx=card.x+22+(i%2)*150, chy=card.y+96+Math.floor(i/2)*16;
+      ctx.fillStyle=m.accent+'22';
+      rr(chx,chy,140,12,3); ctx.fill();
+      ctx.fillStyle=m.accent+'dd'; ctx.textAlign='left';
+      ctx.fillText(chip,chx+6,chy+9);
+    });
+  });
+
+  const pulse=.6+.4*Math.sin(tick*.09);
+  ctx.globalAlpha=pulse; ctx.textAlign='center';
+  ctx.font='7px "Press Start 2P"'; ctx.fillStyle='#8a8aa0';
+  ctx.fillText('TAP A MODE',W/2,H-24);
+  ctx.globalAlpha=1;
+}
+
+function drawSelect(){
+  ctx.fillStyle='#080808'; ctx.fillRect(0,0,W,H);
+  bgPts.forEach(p=>{
+    const br=.12+.2*Math.abs(Math.sin(tick*.015+p.b*8));
+    ctx.fillStyle='rgba(160,160,180,'+br+')';
+    ctx.fillRect(p.x,p.y,p.s,p.s);
+  });
+  ctx.textAlign='center';
+  ctx.font='8px "Press Start 2P"'; ctx.fillStyle='#777';
+  ctx.fillText('CHOOSE YOUR BUSINESS',W/2,46);
+  ctx.font='6px "Press Start 2P"'; ctx.fillStyle='#444';
+  ctx.fillText('TAP A CARD TO START',W/2,62);
+
+  const cards=[
+    {key:'coffee',  x:12, y:80, w:158,h:114},
+    {key:'clothing',x:190,y:80, w:158,h:114},
+    {key:'icecream',x:12, y:214,w:158,h:114},
+    {key:'flowers', x:190,y:214,w:158,h:114},
+  ];
+
+  cards.forEach(card=>{
+    const b=BIZES[card.key];
+    const pulse=.88+.12*Math.sin(tick*.05+card.x*.01);
+    const cg=ctx.createLinearGradient(card.x,card.y,card.x,card.y+card.h);
+    cg.addColorStop(0,b.shopWallL+'44'); cg.addColorStop(1,b.shopDark+'cc');
+    rr(card.x,card.y,card.w,card.h,10); ctx.fillStyle=cg; ctx.fill();
+    ctx.strokeStyle=b.accentC; ctx.lineWidth=2; ctx.globalAlpha=pulse;
+    rr(card.x,card.y,card.w,card.h,10); ctx.stroke(); ctx.globalAlpha=1;
+
+    for(let i=0;i<5;i++){
+      ctx.fillStyle=(i%2===0)?b.awningA:b.awningB;
+      ctx.fillRect(card.x+10+i*(card.w-20)/5,card.y+10,(card.w-20)/5,14);
+    }
+
+    ctx.font='22px serif'; ctx.textAlign='center';
+    ctx.fillText(ICONS[card.key],card.x+card.w/2,card.y+58);
+    ctx.font='7px "Press Start 2P"'; ctx.fillStyle=b.accentL;
+    ctx.shadowColor=b.accentC; ctx.shadowBlur=6;
+    ctx.fillText(b.name,card.x+card.w/2,card.y+80); ctx.shadowBlur=0;
+    ctx.font='5px "Press Start 2P"'; ctx.fillStyle=b.accentC+'99';
+    ctx.fillText(b.tagline,card.x+card.w/2,card.y+95);
+    ctx.font='6px "Press Start 2P"'; ctx.fillStyle=b.accentL+'bb';
+    ctx.fillText('$'+b.price.toFixed(2)+'/sale',card.x+card.w/2,card.y+card.h-8);
+  });
+
+  if(bestDay>0 || bestMoney>0){
+    ctx.font='6px "Press Start 2P"'; ctx.fillStyle='#ffaa33';
+    ctx.shadowColor='#e85d15'; ctx.shadowBlur=6;
+    ctx.fillText('BEST: DAY '+bestDay+'  \u00b7  $'+bestMoney.toFixed(2),W/2,H-58);
+    ctx.shadowBlur=0;
+  }
+
+  // Reputation progress toward the next unlock — the "come back" hook.
+  drawRepBar(W/2, H-46, 260);
+
+  ctx.fillStyle='#333'; ctx.font='5px "Press Start 2P"'; ctx.textAlign='center';
+  ctx.fillText('PAYMENTS BY CENTRAPAY',W/2,H-24);
+  drawMark(W/2,H-11,13);
+}
+
+// Reputation bar: shows progress to the next milestone (or MAX). Reusable.
+function drawRepBar(cx, y, w){
+  const next=nextMilestone();
+  ctx.textAlign='center';
+  ctx.font='6px "Press Start 2P"';
+  if(next){
+    const prev = MILESTONES[MILESTONES.indexOf(next)-1];
+    const base = prev ? prev.rep : 0;
+    const frac = Math.max(0,Math.min(1,(reputation-base)/(next.rep-base)));
+    ctx.fillStyle='#c8b8e8';
+    ctx.fillText('REP '+reputation+' \u00b7 '+(next.rep-reputation)+' TO '+next.label, cx, y-6);
+    // bar
+    const x0=cx-w/2;
+    ctx.fillStyle='rgba(255,255,255,0.1)'; rr(x0,y,w,7,3); ctx.fill();
+    ctx.fillStyle='#a86aff';
+    const pulse=.85+.15*Math.sin(tick*.1);
+    ctx.globalAlpha=pulse; rr(x0,y,w*frac,7,3); ctx.fill(); ctx.globalAlpha=1;
+    ctx.strokeStyle='#7a4acc'; ctx.lineWidth=1; rr(x0,y,w,7,3); ctx.stroke();
+  } else {
+    ctx.fillStyle='#ffd24a'; ctx.shadowColor='#ffd24a'; ctx.shadowBlur=6;
+    ctx.fillText('REP '+reputation+' \u00b7 ALL UNLOCKED!', cx, y-6);
+    ctx.shadowBlur=0;
+    const x0=cx-w/2;
+    ctx.fillStyle='#ffd24a55'; rr(x0,y,w,7,3); ctx.fill();
+  }
+}
+
+// ── End-of-Day upgrade shop layout & rendering ─────────
+function computeShopLayout(inPlay){
+  const headerH=92, rowH=92;
+  const rows=vendorKeys.map((key,i)=>{
+    const y0=headerH+i*rowH;
+    return {
+      key, b:BIZES[key], y0, y1:y0+rowH,
+      qualityBtn:{x:120,y:y0+46,w:108,h:34},
+      speedBtn:{x:236,y:y0+46,w:108,h:34},
+    };
+  });
+  const btnY=headerH+vendorKeys.length*rowH+14;
+  const payBtn={x:20,y:btnY,w:320,h:56,inPlay:!!inPlay};
+  return {rows,payBtn,headerH,rowH};
+}
+
+// Small SHOP button shown top-right of the in-game panel
+function shopBtnRect(){ return {x:W-92,y:PANEL_Y+8,w:78,h:26}; }
+
+// Flavour names for the quality tiers (shown in the shop instead of bare levels)
+const QUALITY_TIERS=['Standard Batch','Locally Sourced','Secret Recipe','Cult Status'];
+
+function drawUpgradeTrack(label,btn,level,cost,b,tierName){
+  const maxed=level>=3;
+  const affordable=money>=cost;
+  const canBuy=!maxed&&affordable;
+
+  // Button frame — looks tappable
+  rr(btn.x,btn.y,btn.w,btn.h,6);
+  ctx.fillStyle = maxed ? 'rgba(255,210,74,0.14)'
+                : canBuy ? b.accentC+'2e' : 'rgba(255,255,255,0.05)';
+  ctx.fill();
+  ctx.lineWidth=1.5;
+  ctx.strokeStyle = maxed ? '#ffd24a' : canBuy ? b.accentC : 'rgba(255,255,255,0.18)';
+  if(canBuy){ ctx.globalAlpha=.8+.2*Math.sin(tick*.12); }
+  rr(btn.x,btn.y,btn.w,btn.h,6); ctx.stroke(); ctx.globalAlpha=1;
+
+  // Label
+  ctx.font='5px "Press Start 2P"'; ctx.textAlign='left';
+  ctx.fillStyle = canBuy ? b.accentL : maxed ? '#ffd24a' : '#8a7a6a';
+  ctx.fillText(label,btn.x+8,btn.y+12);
+
+  // Level pips
+  for(let i=0;i<3;i++){
+    const bx=btn.x+8+i*11;
+    ctx.fillStyle = i<level ? b.accentC : 'rgba(255,255,255,0.14)';
+    rr(bx,btn.y+18,8,8,2); ctx.fill();
+    ctx.strokeStyle=b.accentC+'66'; ctx.lineWidth=1;
+    rr(bx,btn.y+18,8,8,2); ctx.stroke();
+  }
+
+  // Price / MAX on the right
+  ctx.font='5px "Press Start 2P"'; ctx.textAlign='right';
+  if(maxed){
+    ctx.fillStyle='#ffd24a'; ctx.fillText('MAX',btn.x+btn.w-8,btn.y+24);
+  } else {
+    ctx.fillStyle = affordable ? b.accentL : '#8a5548';
+    ctx.fillText('$'+cost,btn.x+btn.w-8,btn.y+24);
+  }
+
+  // Tier name caption under the button (quality only)
+  if(tierName){
+    ctx.textAlign='left'; ctx.font='4px "Press Start 2P"';
+    ctx.fillStyle=maxed?'#ffd24a':'#b8a890';
+    const shown = maxed ? tierName[3] : tierName[level]+' \u2192 '+tierName[level+1];
+    ctx.fillText(shown.toUpperCase(), btn.x+2, btn.y+btn.h+7);
+  }
+  ctx.textAlign='left';
+}
+
+function drawEndOfDay(){
+  ctx.fillStyle='#0a0604'; ctx.fillRect(0,0,W,H);
+  bgPts.forEach(p=>{
+    const br=.08+.18*Math.abs(Math.sin(tick*.012+p.b*7));
+    ctx.fillStyle='rgba(255,170,60,'+br+')';
+    ctx.fillRect(p.x,p.y%H,p.s,p.s);
+  });
+
+  ctx.textAlign='center';
+  ctx.font='12px "Press Start 2P"'; ctx.fillStyle='#ffaa33';
+  ctx.shadowColor='#e85d15'; ctx.shadowBlur=10;
+  ctx.fillText('DAY '+dayCount+' COMPLETE',W/2,32);
+  ctx.shadowBlur=0;
+
+  // Rent already auto-deducted — this is just a summary, not a decision.
+  ctx.font='6px "Press Start 2P"'; ctx.textAlign='left';
+  ctx.fillStyle='#ffd28a';
+  ctx.fillText('EARNED: $'+dayEarnedToday.toFixed(2),16,48);
+  ctx.textAlign='right';
+  if(rentOutcome==='forgiven'){
+    ctx.fillStyle='#ff9955';
+    ctx.fillText('RENT $'+dayRentTotal.toFixed(2)+' \u2014 SHORTFALL FORGIVEN',W-16,48);
+  } else {
+    ctx.fillStyle='#8fdf9f';
+    ctx.fillText('RENT PAID: -$'+dayRentTotal.toFixed(2),W-16,48);
+  }
+  ctx.textAlign='center'; ctx.font='7px "Press Start 2P"'; ctx.fillStyle='#ffd28a';
+  ctx.fillText('YOU HAVE $'+money.toFixed(2)+' TO SPEND',W/2,60);
+
+  const layout=computeShopLayout();
+
+  layout.rows.forEach(row=>{
+    const b=row.b, key=row.key, y0=row.y0;
+    const up=upgrades[key];
+
+    const cg=ctx.createLinearGradient(0,y0+4,0,y0+layout.rowH-4);
+    cg.addColorStop(0,b.shopWallL+'33'); cg.addColorStop(1,b.shopDark+'aa');
+    rr(10,y0+4,W-20,layout.rowH-10,8); ctx.fillStyle=cg; ctx.fill();
+    ctx.strokeStyle=b.accentC+'55'; ctx.lineWidth=1;
+    rr(10,y0+4,W-20,layout.rowH-10,8); ctx.stroke();
+
+    ctx.font='16px serif'; ctx.textAlign='left';
+    ctx.fillText(ICONS[key],16,y0+34);
+    ctx.font='6px "Press Start 2P"'; ctx.fillStyle=b.accentL;
+    ctx.fillText(b.name,40,y0+22);
+    ctx.fillStyle=b.accentC+'aa';
+    ctx.fillText('$'+effPrice(key).toFixed(2),40,y0+34);
+
+    drawUpgradeTrack('QUALITY',row.qualityBtn,up.quality,upgradeCost(key,'quality'),b,QUALITY_TIERS);
+    drawUpgradeTrack('SPEED',row.speedBtn,up.speed,upgradeCost(key,'speed'),b);
+  });
+
+  // Simple continue button — no payment decision left to make.
+  const pb=layout.payBtn;
+  const pulse=.85+.15*Math.sin(tick*.08);
+  rr(pb.x,pb.y,pb.w,pb.h,8);
+  ctx.fillStyle='rgba(80,200,90,0.22)'; ctx.fill();
+  ctx.strokeStyle='#7fe060'; ctx.lineWidth=2; ctx.globalAlpha=pulse;
+  rr(pb.x,pb.y,pb.w,pb.h,8); ctx.stroke(); ctx.globalAlpha=1;
+
+  ctx.font='8px "Press Start 2P"'; ctx.textAlign='center';
+  ctx.fillStyle='#9fffa0'; ctx.shadowColor='#7fe060'; ctx.shadowBlur=8;
+  ctx.fillText('\u25BA CONTINUE TO DAY '+(dayCount+1),pb.x+pb.w/2,pb.y+30);
+  ctx.shadowBlur=0;
+}
+
+// ── In-play shop overlay (drawn on top of the live, running game) ──
+function drawShopButton(){
+  const r=shopBtnRect();
+  const pulse=.8+.2*Math.sin(tick*.1);
+  rr(r.x,r.y,r.w,r.h,6);
+  ctx.fillStyle='rgba(255,170,51,0.18)'; ctx.fill();
+  ctx.strokeStyle='#ffaa33'; ctx.lineWidth=1.5; ctx.globalAlpha=pulse;
+  rr(r.x,r.y,r.w,r.h,6); ctx.stroke(); ctx.globalAlpha=1;
+  ctx.font='7px "Press Start 2P"'; ctx.textAlign='center';
+  ctx.fillStyle='#ffd28a';
+  ctx.fillText('\u2699 SHOP',r.x+r.w/2,r.y+17);
+}
+
+function drawShopHint(){
+  const r=shopBtnRect();
+  const pulse=.5+.5*Math.sin(tick*.14);
+  ctx.save(); ctx.globalAlpha=pulse;
+  ctx.font='6px "Press Start 2P"'; ctx.textAlign='right';
+  ctx.fillStyle='#ffd24a'; ctx.shadowColor='#ffaa33'; ctx.shadowBlur=8;
+  ctx.fillText('UPGRADES HERE \u25B6',r.x-6,r.y+17);
+  ctx.restore();
+}
+
+function drawShopOverlay(){
+  ctx.fillStyle='rgba(6,4,2,0.9)'; ctx.fillRect(0,0,W,H);
+
+  ctx.textAlign='center';
+  ctx.font='11px "Press Start 2P"'; ctx.fillStyle='#ffaa33';
+  ctx.shadowColor='#e85d15'; ctx.shadowBlur=10;
+  ctx.fillText('UPGRADE SHOP',W/2,34);
+  ctx.shadowBlur=0;
+  ctx.font='6px "Press Start 2P"'; ctx.fillStyle='#ffd28a'; ctx.textAlign='left';
+  ctx.fillText('MONEY: $'+money.toFixed(2),16,52);
+  ctx.textAlign='right'; ctx.fillStyle='#ffaa3399';
+  ctx.fillText('CLOCK STILL TICKING!',W-16,52);
+
+  // Rent warning — so buying an upgrade doesn't accidentally bankrupt you.
+  const rent=projectedRent();
+  const afterRent=money-rent;
+  ctx.textAlign='center'; ctx.font='6px "Press Start 2P"';
+  ctx.fillStyle = afterRent>=0 ? '#8fdf9f' : '#ff7a7a';
+  ctx.fillText('RENT TONIGHT $'+rent.toFixed(2)+'  \u2192  KEEP $'+Math.max(0,afterRent).toFixed(2)+' AFTER',W/2,66);
+
+  const layout=computeShopLayout(true);
+  layout.rows.forEach(row=>{
+    const b=row.b, key=row.key, y0=row.y0;
+    const up=upgrades[key];
+
+    const cg=ctx.createLinearGradient(0,y0+4,0,y0+layout.rowH-4);
+    cg.addColorStop(0,b.shopWallL+'33'); cg.addColorStop(1,b.shopDark+'aa');
+    rr(10,y0+4,W-20,layout.rowH-10,8); ctx.fillStyle=cg; ctx.fill();
+    ctx.strokeStyle=b.accentC+'55'; ctx.lineWidth=1;
+    rr(10,y0+4,W-20,layout.rowH-10,8); ctx.stroke();
+
+    ctx.font='16px serif'; ctx.textAlign='left';
+    ctx.fillText(ICONS[key],16,y0+34);
+    ctx.font='6px "Press Start 2P"'; ctx.fillStyle=b.accentL;
+    ctx.fillText(b.name,40,y0+22);
+    ctx.fillStyle=b.accentC+'aa';
+    ctx.fillText('$'+effPrice(key).toFixed(2),40,y0+34);
+    // Immunity note
+    ctx.font='4px "Press Start 2P"';
+    ctx.fillStyle = up.quality>=3 ? '#7fe060' : b.accentC+'66';
+    ctx.fillText(up.quality>=3?'RIVAL-PROOF':'QUAL 3 = RIVAL-PROOF',40,y0+46);
+
+    drawUpgradeTrack('QUALITY',row.qualityBtn,up.quality,upgradeCost(key,'quality'),b,QUALITY_TIERS);
+    drawUpgradeTrack('SPEED',row.speedBtn,up.speed,upgradeCost(key,'speed'),b);
+  });
+
+  // BACK button
+  const pb=layout.payBtn;
+  const pulse=.85+.15*Math.sin(tick*.08);
+  rr(pb.x,pb.y,pb.w,pb.h,8);
+  ctx.fillStyle='rgba(255,170,51,0.18)'; ctx.fill();
+  ctx.strokeStyle='#ffaa33'; ctx.lineWidth=2; ctx.globalAlpha=pulse;
+  rr(pb.x,pb.y,pb.w,pb.h,8); ctx.stroke(); ctx.globalAlpha=1;
+  ctx.font='9px "Press Start 2P"'; ctx.textAlign='center';
+  ctx.fillStyle='#ffd28a'; ctx.shadowColor='#ffaa33'; ctx.shadowBlur=8;
+  ctx.fillText('\u25C0 BACK TO GAME',pb.x+pb.w/2,pb.y+34);
+  ctx.shadowBlur=0;
+}
+
+function drawGameOver(){
+  ctx.fillStyle='#0a0202'; ctx.fillRect(0,0,W,H);
+  bgPts.forEach(p=>{
+    const br=.06+.14*Math.abs(Math.sin(tick*.01+p.b*6));
+    ctx.fillStyle='rgba(255,60,60,'+br+')';
+    ctx.fillRect(p.x,p.y%H,p.s,p.s);
+  });
+
+  ctx.textAlign='center';
+  ctx.font='18px "Press Start 2P"'; ctx.fillStyle='#ff3344';
+  ctx.shadowColor='#ff1122'; ctx.shadowBlur=18;
+  ctx.fillText('BANKRUPT!',W/2,H*0.28);
+  ctx.shadowBlur=0;
+
+  ctx.font='7px "Press Start 2P"'; ctx.fillStyle='#ff8888';
+  ctx.fillText('COULDN\u2019T COVER',W/2,H*0.28+34);
+  ctx.fillText('$'+dayRentTotal.toFixed(2)+' RENT ON DAY '+dayCount,W/2,H*0.28+50);
+
+  ctx.font='8px "Press Start 2P"'; ctx.fillStyle='#ffd28a';
+  ctx.fillText('FINAL: $'+money.toFixed(2),W/2,H*0.28+82);
+
+  ctx.font='7px "Press Start 2P"'; ctx.fillStyle='#ffcc44';
+  ctx.shadowColor='#ffcc44'; ctx.shadowBlur=8;
+  ctx.fillText('BEST: DAY '+bestDay+'  ($'+bestMoney.toFixed(2)+')',W/2,H*0.55);
+  ctx.shadowBlur=0;
+
+  // Reputation earned this run + progress to next unlock — the reason to replay.
+  drawRepBar(W/2, H*0.66, 264);
+
+  const pulse=.6+.4*Math.sin(tick*.07);
+  ctx.globalAlpha=pulse;
+  ctx.font='9px "Press Start 2P"'; ctx.fillStyle='#ff8888';
+  ctx.shadowColor='#ff3344'; ctx.shadowBlur=10;
+  ctx.fillText('\u25BA TAP TO RESTART',W/2,H*0.80);
+  ctx.globalAlpha=1;
+}
+
+// ── Spawn customers for one vendor (with group + poach logic) ──
+function spawnCustomersFor(key,serveX){
+  const b=BIZES[key];
+  const vd=vendorData[key];
+  const roll=Math.random();
+  let count=1;
+  if(roll<0.12) count=3;
+  else if(roll<0.28) count=2;
+
+  const rivalHere = rival.active && rival.state==='active' && rival.laneKey===key;
+  const immune = upgrades[key].quality>=3;
+
+  // Spawn always from the fixed right edge — the cart moving right (shorter serveX)
+  // is what shortens the walk, not the spawn point moving.
+  const startX = W + 20;
+
+  const arr=[];
+  for(let i=0;i<count;i++){
+    arr.push({
+      x:startX+i*18,
+      skinC:b.custColors[Math.floor(Math.random()*b.custColors.length)],
+      shirtC:b.shirtColors[Math.floor(Math.random()*b.shirtColors.length)],
+      frame:i*.4,
+      dir:-1,
+      state:'walking',
+      targetX:serveX+i*GROUP_GAP,
+      waitTimer:0,
+      waitMax:MODE().waitMax,
+      servedAlpha:1,
+      poachRoll:(rivalHere && !immune) ? (Math.random()<MODE().poachChance) : false,
+      poachTriggered:false,
+    });
+  }
+  vd.customers=arr;
+}
+
+// ── Per-vendor update: walking, waiting, leaving, poached, serving ──
+function updateVendor(key){
+  const b=BIZES[key];
+  const vd=vendorData[key];
+  const spd=b.custSpd*globalSpeedMult();
+  const lane=lanes.find(l=>l.key===key);
+  const ly=lane?lane.streetY:STREET_Y;
+  const serveX=serveXFor(key);
+
+  if(vd.customers.length===0){
+    vd.spawnTimer--;
+    if(vd.spawnTimer<=0) spawnCustomersFor(key,serveX);
+  }
+
+  vd.customers.forEach(cu=>{
+    if(cu.state==='walking'){
+      if(cu.poachRoll && !cu.poachTriggered && rival.active && rival.laneKey===key && rival.state==='active' && cu.x<W-70){
+        cu.poachTriggered=true;
+        cu.dir=1;
+        cu.state='poached';
+      } else {
+        cu.x-=spd; cu.frame+=spd*.2;
+        if(cu.x<=cu.targetX){ cu.x=cu.targetX; cu.state='waiting'; }
+      }
+    } else if(cu.state==='poached'){
+      // Fleeing toward the rival truck — player can TAP to win them back
+      cu.x+=spd*1.05; cu.frame+=spd*.2;
+      const targetRX = rival.active ? rival.x : (W+50);
+      if(cu.x>=targetRX-14){
+        cu.state='done';
+        pops.push({t:'-$'+effPrice(key).toFixed(2)+' POACHED!',x:Math.min(cu.x,W-10),y:ly-42,c:'#ff3355',life:1,sz:7});
+      }
+    } else if(cu.state==='returning'){
+      // Rescued — walking back to the serve spot, then wait normally
+      cu.dir=-1; cu.x-=spd*1.15; cu.frame+=spd*.2;
+      if(cu.x<=cu.targetX){ cu.x=cu.targetX; cu.state='waiting'; cu.waitTimer=0; }
+    } else if(cu.state==='waiting'){
+      cu.waitTimer++;
+      if(cu.waitTimer>=cu.waitMax){
+        cu.state='leaving';
+        pops.push({t:'missed',x:cu.x,y:ly-40,c:'#888888',life:0.7,sz:5});
+      }
+    } else if(cu.state==='served'){
+      if(cu.servedFlash>0){
+        cu.servedFlash--;        // hold still, showing the teal/purple badge
+      } else {
+        cu.frame+=.12; cu.dir=1; cu.x+=spd*1.4;
+        cu.servedAlpha-=.02;
+        if(cu.x>W+40) cu.state='done';
+      }
+    } else if(cu.state==='leaving'){
+      cu.x+=spd*.9; cu.frame+=spd*.15;
+      if(cu.x>W+40) cu.state='done';
+    }
+  });
+
+  const prevLen=vd.customers.length;
+  vd.customers=vd.customers.filter(cu=>cu.state!=='done');
+  if(prevLen>0&&vd.customers.length===0){
+    let nextDelay=Math.round(effCustDelay(key)/16.67);
+    if(vd.rushNext){ nextDelay=Math.floor(nextDelay/2); vd.rushNext=false; }
+    // Regulars perk (cozy): sometimes a regular swings by sooner.
+    else if(perkRegulars() && Math.random()<0.3){ nextDelay=Math.floor(nextDelay*0.6); }
+    // Golden Hour (cozy): everyone floods in during the rush window.
+    if(goldenActive) nextDelay=Math.floor(nextDelay*0.45);
+    vd.spawnTimer=Math.max(20,nextDelay);
+  }
+}
+
+// ── Rival lifecycle: spawn timing, slide-in, slide-out ──
+function updateRival(){
+  // Always tick down the shake timer first — must run even when the rival
+  // has just deactivated, or the screen can shake forever.
+  if(rival.shakeTimer>0) rival.shakeTimer-=1;
+
+  if(dayCount<MODE().rivalStartDay) return;
+  if(!rival.active){
+    rival.cooldown--;
+    if(rival.cooldown<=0 && vendorKeys.length>0){
+      const key=vendorKeys[Math.floor(Math.random()*vendorKeys.length)];
+      rival.active=true; rival.laneKey=key;
+      rival.x=W+50; rival.state='entering';
+      rival.stayTimer=MODE().rivalStayMin+Math.floor(Math.random()*MODE().rivalStayVar);
+    }
+    return;
+  }
+  if(rival.state==='entering'){
+    rival.x += (W-40-rival.x)*0.12;
+    if(Math.abs(rival.x-(W-40))<1){ rival.x=W-40; rival.state='active'; }
+  } else if(rival.state==='active'){
+    rival.stayTimer--;
+    if(rival.stayTimer<=0){ rival.state='retreating'; }
+  } else if(rival.state==='retreating'){
+    rival.x += 14;
+    if(rival.x>W+60){
+      rival.active=false; rival.laneKey=null; rival.state='idle';
+      rival.cooldown=randRivalCooldown();
+    }
+  }
+}
+
+// ── Serve the first waiting customer in a given vendor's lane ──
+function serveInLane(key){
+  const vd=vendorData[key]; if(!vd) return;
+  const cust=vd.customers.find(cu=>cu.state==='waiting');
+  if(!cust) return;
+  const b=BIZES[key];
+  const price=effPrice(key);
+  const isPerfect = cust.waitTimer < cust.waitMax*0.20;
+
+  cust.state='served'; cust.servedAlpha=1; cust.servedFlash=22;
+  money+=price; totalServed++; addReputation(1);
+  if(money>peakMoney) peakMoney=money;
+
+  const lane=lanes.find(l=>l.key===key);
+  const ly=lane?lane.streetY:STREET_Y;
+
+  for(let i=0;i<7;i++){
+    const a=-Math.PI/2+(Math.random()-.5)*Math.PI;
+    const v=2+Math.random()*3;
+    coins.push({x:cust.x,y:ly-20,vx:Math.cos(a)*v,vy:Math.sin(a)*v-1,r:3+Math.random()*2,life:1});
+  }
+
+  if(isPerfect){
+    vd.rushNext=true;
+    const label='+$'+price.toFixed(2)+' PERFECT!';
+    pops.push({t:label,x:cust.x,y:ly-42,c:'#ffe066',glow2:'#00eaff',life:1.1,sz:9});
+    for(let i=0;i<5;i++){
+      const a=Math.random()*Math.PI*2, v=1.5+Math.random()*2;
+      coins.push({x:cust.x,y:ly-20,vx:Math.cos(a)*v,vy:Math.sin(a)*v-1,r:2+Math.random()*1.5,life:1,c:'#00eaff'});
+    }
+    if(!seenPerfectHint){
+      seenPerfectHint=true;
+      hintBanner={text:'PERFECT SERVE! Serve fast to rush the next customer in.',life:3.2,color:'#00eaff'};
+    }
+  } else {
+    pops.push({t:'+$'+price.toFixed(2),x:cust.x,y:ly-42,c:b.accentL,life:1,sz:9});
+  }
+
+  checkMilestones();
+}
+
+// Cozy-only perks. Arcade stays a pure skill test (its reward is prestige cosmetics).
+function perkRegulars(){ return modeKey==='cozy' && repUnlocked('regulars'); }
+function perkGoldenHour(){ return modeKey==='cozy' && repUnlocked('golden'); }
+function cosmeticPrestige(){ return repUnlocked('prestige'); }
+
+// ── Milestones: reputation unlocks; sales thresholds add carts ──
+function checkMilestones(){
+  const t=unlockThresholds();
+  const cap=MODE().laneCap;
+  let newVendorTier=vendorTier;
+  for(let i=t.length-1;i>=0;i--){
+    if(totalServed>=t[i]){ newVendorTier=i+2; break; }
+  }
+  if(newVendorTier>vendorTier && vendorKeys.length<cap){
+    vendorTier=newVendorTier;
+    unlockNewVendor();
+  }
+}
+
+function unlockNewVendor(){
+  const pool=availableCarts();
+  const remaining=pool.filter(k=>vendorKeys.indexOf(k)===-1);
+  if(remaining.length===0) return;
+  const newKey=remaining[Math.floor(Math.random()*remaining.length)];
+  vendorKeys.push(newKey);
+  vendorData[newKey]={customers:[],spawnTimer:90,rushNext:false};
+  vendorJoinTimer[newKey]=dayTimer; // pro-rate today's rent for the part-day it's open
+  const b=BIZES[newKey];
+  // Celebratory expansion framing — the street grows as you add carts.
+  const places=['','FOOD ALLEY','MARKET SQUARE','THE NIGHT BAZAAR'];
+  const place=places[Math.min(vendorKeys.length-1, places.length-1)] || 'THE STRIP';
+  unlockPopup={title:place+' UNLOCKED!',text:'New cart: '+b.name+' ('+b.product+')',color:b.accentL,life:1};
+  unlockFlash=1;
+}
+
+// ── Day-end / bankruptcy flow ──────────────────────────
+function advanceToNextDay(){
+  dayCount++; dayTimer=0;
+  goldenActive=false; goldenFiredToday=false; goldenTimer=0;
+  vendorKeys.forEach(k=>{
+    vendorData[k].customers=[];
+    vendorData[k].spawnTimer=60+Math.floor(Math.random()*40);
+    vendorJoinTimer[k]=0; // present for the whole new day now
+  });
+  rival=freshRival();
+  screen='game';
+}
+
+function triggerEndOfDay(){
+  shopOpen=false;
+  vendorKeys.forEach(k=>{ if(vendorData[k]) vendorData[k].customers=[]; });
+  pops=[]; coins=[];
+  unlockPopup=null; unlockFlash=0;
+  rival.active=false; rival.laneKey=null; rival.state='idle';
+
+  // Rent is deducted the INSTANT the day ends, before the shop is ever
+  // interactive — so upgrading at day's end can never eat into rent money.
+  dayRentTotal=projectedRent();
+  dayEarnedToday=money; // snapshot for the summary line (see drawEndOfDay)
+  if(money>=dayRentTotal){
+    money-=dayRentTotal;
+    rentOutcome='paid';
+  } else if(MODE().softFail){
+    money=0; // cozy: pay what you can, shortfall forgiven
+    rentOutcome='forgiven';
+  } else {
+    // Arcade: instant bankruptcy — no tap required, no chance to spend first.
+    finalizeBestScores();
+    screen='gameOver';
+    return;
+  }
+  screen='endOfDay';
+}
+
+// Rent that will be due at the end of the CURRENT day (shown live during play).
+// Carts that unlocked partway through today only owe rent for the fraction of
+// the day they were actually open — so a late unlock can't spike your bill.
+function projectedRent(){
+  const dayLen=MODE().dayLen;
+  const totalBase=vendorKeys.reduce((s,k)=>{
+    const joinedAt=vendorJoinTimer[k]||0;
+    const fraction=Math.max(0,Math.min(1,(dayLen-joinedAt)/dayLen));
+    return s+BIZES[k].baseRent*fraction;
+  },0);
+  return totalBase*MODE().rentMult*(1+(dayCount-1)*MODE().rentGrowth);
+}
+
+function finalizeBestScores(){
+  // Single ranked record: days survived first, money as tiebreaker only when days tie
+  if(dayCount>bestDay || (dayCount===bestDay && peakMoney>bestMoney)){
+    bestDay=dayCount;
+    bestMoney=peakMoney;
+    try{
+      localStorage.setItem('float_best_day',bestDay);
+      localStorage.setItem('float_best_money',peakMoney.toFixed(2));
+    }catch(e){}
+  }
+}
+
+function restartToSelect(){
+  bizKey=null; biz=null;
+  vendorKeys=[]; vendorData={}; lanes=[]; vendorJoinTimer={};
+  speedTier=0; vendorTier=1;
+  unlockPopup=null; unlockFlash=0;
+  money=0; totalServed=0; dayCount=1; dayTimer=0;
+  peakMoney=0; dayRentTotal=0; dayEarnedToday=0; rentOutcome=null;
+  goldenActive=false; goldenFiredToday=false; goldenTimer=0;
+  upgrades=freshUpgrades();
+  rival=freshRival();
+  pops=[]; coins=[];
+  shopOpen=false;
+  hintBanner=null;
+  seenShopHint=false; seenPerfectHint=false; seenRivalWarning=false; seenMegaCorp=false;
+  screen='mode';
+}
+
+// ── Update ────────────────────────────────────────────
+function update(){
+  tick++;
+  clouds.forEach(cl=>{cl.x-=cl.speed; if(cl.x<-cl.w-20) cl.x=W+cl.w+20;});
+
+  if(screen==='game'){
+    dayTimer++;
+    if(dayTimer>=MODE().dayLen){ triggerEndOfDay(); }
+  }
+
+  if(screen!=='game') return;
+
+  lanes=computeLanes();
+  vendorKeys.forEach(updateVendor);
+  updateRival();
+
+  // Golden Hour (cozy perk): once per day, a ~10s window where customers pour in.
+  if(perkGoldenHour()){
+    const dayLen=MODE().dayLen;
+    if(!goldenFiredToday && !goldenActive && dayTimer > dayLen*0.35 && Math.random()<0.004){
+      goldenActive=true; goldenFiredToday=true; goldenTimer=600; // ~10s
+      hintBanner={text:'GOLDEN HOUR! Customers are pouring in \u2014 serve fast!',life:3.0,color:'#ffdd44'};
+    }
+    if(goldenActive){ goldenTimer--; if(goldenTimer<=0) goldenActive=false; }
+  }
+
+  pops.forEach(p=>{p.y-=1.0;p.life-=.022;}); pops=pops.filter(p=>p.life>0);
+  coins.forEach(cn=>{cn.x+=cn.vx;cn.y+=cn.vy;cn.vy+=.18;cn.life-=.03;}); coins=coins.filter(cn=>cn.life>0);
+
+  if(unlockPopup){ unlockPopup.life-=0.008; if(unlockPopup.life<=0) unlockPopup=null; }
+  if(unlockFlash>0) unlockFlash=Math.max(0,unlockFlash-0.02);
+  if(hintBanner){ hintBanner.life-=1/60; if(hintBanner.life<=0) hintBanner=null; }
+
+  // Rival warning flavour — fires once, the day before the rival first appears.
+  const warnDay=Math.max(2, MODE().rivalStartDay-1);
+  if(!seenRivalWarning && dayCount>=warnDay){
+    seenRivalWarning=true;
+    hintBanner={text:'A mysterious rival truck has parked down the street...',life:3.5,color:'#ff9955'};
+  }
+  // Corporate takeover flavour — the generic rival becomes "Mega-Corp Eats" at day 5.
+  if(!seenMegaCorp && dayCount>=5){
+    seenMegaCorp=true;
+    hintBanner={text:'MEGA-CORP EATS has moved in. The competition just got serious.',life:3.8,color:'#ff5577'};
+  }
+}
+
+// ── Render ────────────────────────────────────────────
+function render(){
+  ctx.clearRect(0,0,W,H);
+
+  if(screen==='mode'){
+    drawModeSelect();
+  } else if(screen==='select'){
+    drawSelect();
+  } else if(screen==='game'){
+    ctx.save();
+    if(rival.shakeTimer>0){
+      const s=rival.shakeTimer/18;
+      ctx.translate((Math.random()-0.5)*8*s,(Math.random()-0.5)*5*s);
+    }
+
+    if(vendorKeys.length===1){
+      drawWorld(BIZES[vendorKeys[0]]);
+    } else {
+      drawMultiWorldBG();
+    }
+
+    lanes.forEach(lane=>{ if(lane.idx>0) drawLaneDivider(lane); });
+
+    if(vendorKeys.length===1){
+      drawVehicle();
+    } else {
+      lanes.forEach(lane=>drawCompactCart(lane));
+    }
+
+    lanes.forEach(lane=>{
+      const vd=vendorData[lane.key];
+      [...vd.customers].reverse().forEach(cu=>drawCustomerAt(cu,lane));
+      drawRival(lane);
+    });
+
+    draw16bitPost();
+
+    drawCoins(); drawPops(); drawHUD(); drawPanel();
+    drawShopButton();
+
+    // Golden Hour warm overlay + label
+    if(goldenActive){
+      ctx.save();
+      ctx.fillStyle='rgba(255,200,60,'+(0.06+0.04*Math.sin(tick*.15))+')';
+      ctx.fillRect(0,HUD_H,W,PANEL_Y-HUD_H);
+      ctx.textAlign='center'; ctx.font='7px "Press Start 2P"';
+      ctx.fillStyle='#ffdd44'; ctx.shadowColor='#ffaa00'; ctx.shadowBlur=8;
+      ctx.fillText('\u2600 GOLDEN HOUR \u2600',W/2,HUD_H+52);
+      ctx.restore();
+    }
+
+    if(unlockFlash>0) drawUnlockFlash();
+    if(unlockPopup) drawUnlockBanner();
+    if(hintBanner) drawHintBanner();
+
+    ctx.restore();
+
+    // Shop overlay sits on top of the still-running game
+    if(shopOpen) drawShopOverlay();
+    else if(!seenShopHint && totalServed>=3) drawShopHint();
+  } else if(screen==='endOfDay'){
+    drawEndOfDay();
+  } else if(screen==='gameOver'){
+    drawGameOver();
+  }
+
+  requestAnimationFrame(frame);
+}
+
+function frame(){ update(); render(); }
+
+// ── Input ─────────────────────────────────────────────
+function getXY(e){
+  const rect=c.getBoundingClientRect();
+  const sX=W/rect.width, sY=H/rect.height;
+  const src=e.touches?e.touches[0]:e;
+  return {x:(src.clientX-rect.left)*sX, y:(src.clientY-rect.top)*sY};
+}
+
+function onTap(e){
+  e.preventDefault();
+  const {x,y}=getXY(e);
+
+  if(screen==='mode'){
+    modeCards().forEach(card=>{
+      if(x>=card.x&&x<=card.x+card.w&&y>=card.y&&y<=card.y+card.h){
+        modeKey=card.key;
+        screen='select';
+      }
+    });
+    return;
+  }
+
+  if(screen==='select'){
+    const cards=[
+      {key:'coffee',  x:12, y:80, w:158,h:114},
+      {key:'clothing',x:190,y:80, w:158,h:114},
+      {key:'icecream',x:12, y:214,w:158,h:114},
+      {key:'flowers', x:190,y:214,w:158,h:114},
+    ];
+    cards.forEach(card=>{
+      if(x>=card.x&&x<=card.x+card.w&&y>=card.y&&y<=card.y+card.h){
+        bizKey=card.key; biz=BIZES[card.key];
+        vendorKeys=[card.key];
+        vendorData={};
+        vendorData[card.key]={customers:[],spawnTimer:70,rushNext:false};
+        vendorJoinTimer={[card.key]:0};
+        speedTier=0; vendorTier=1;
+        unlockPopup=null; unlockFlash=0;
+        money=0; totalServed=0; dayCount=1; dayTimer=0;
+        peakMoney=0; dayRentTotal=0; dayEarnedToday=0; rentOutcome=null;
+        goldenActive=false; goldenFiredToday=false; goldenTimer=0;
+        upgrades=freshUpgrades();
+        rival=freshRival();
+        pops=[]; coins=[]; lanes=[];
+        shopOpen=false;
+        hintBanner=null;
+        seenShopHint=false; seenPerfectHint=false; seenRivalWarning=false; seenMegaCorp=false;
+        screen='game';
+      }
+    });
+    return;
+  }
+
+  if(screen==='endOfDay'){
+    const layout=computeShopLayout();
+    layout.rows.forEach(row=>{
+      const up=upgrades[row.key];
+      const qCost=upgradeCost(row.key,'quality'), sCost=upgradeCost(row.key,'speed');
+      if(inRect(x,y,row.qualityBtn) && up.quality<3 && money>=qCost){
+        money-=qCost; up.quality++;
+      }
+      if(inRect(x,y,row.speedBtn) && up.speed<3 && money>=sCost){
+        money-=sCost; up.speed++;
+      }
+    });
+    if(inRect(x,y,layout.payBtn)){
+      advanceToNextDay(); // rent was already resolved the instant the day ended
+    }
+    return;
+  }
+
+  if(screen==='gameOver'){
+    restartToSelect();
+    return;
+  }
+
+  // ===== screen === 'game' from here =====
+
+  // SHOP button (top-right of the panel) toggles the in-play upgrade overlay
+  if(inRect(x,y,shopBtnRect())){
+    shopOpen=!shopOpen; seenShopHint=true;
+    return;
+  }
+
+  // If the in-play shop overlay is open, taps buy upgrades or close it
+  if(shopOpen){
+    const layout=computeShopLayout(true);
+    layout.rows.forEach(row=>{
+      const up=upgrades[row.key];
+      const qCost=upgradeCost(row.key,'quality'), sCost=upgradeCost(row.key,'speed');
+      if(inRect(x,y,row.qualityBtn) && up.quality<3 && money>=qCost){ money-=qCost; up.quality++; }
+      if(inRect(x,y,row.speedBtn) && up.speed<3 && money>=sCost){ money-=sCost; up.speed++; }
+    });
+    if(inRect(x,y,layout.payBtn)){ shopOpen=false; }
+    return;
+  }
+
+  // Tap a POACHED customer to win them back — they turn and walk back to serve
+  for(const lane of lanes){
+    const vd=vendorData[lane.key];
+    if(!vd) continue;
+    for(const cu of vd.customers){
+      if(cu.state==='poached'){
+        if(x>=cu.x-16 && x<=cu.x+16 && y>=lane.streetY-34 && y<=lane.streetY+10){
+          cu.state='returning'; cu.dir=-1;
+          pops.push({t:'WON BACK!',x:cu.x,y:lane.streetY-46,c:'#7fe0ff',life:1,sz:7});
+          return;
+        }
+      }
+    }
+  }
+
+  // Otherwise, tap a lane to serve its first waiting customer
+  const lane=lanes.find(l=>y>=l.y0&&y<l.y1);
+  if(lane) serveInLane(lane.key);
+}
+
+c.addEventListener('click',onTap);
+c.addEventListener('touchstart',onTap,{passive:false});
+frame();
+</script>
+</body>
+</html>
